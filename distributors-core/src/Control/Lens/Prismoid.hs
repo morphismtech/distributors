@@ -34,7 +34,7 @@ module Control.Lens.Prismoid
   , exactly
   , atLeast
   , atMost
-  , inRange
+  , quantified
     -- * Operator Expressions
   , Operator (..)
   , Assoc (..)
@@ -114,13 +114,15 @@ like `someP` & `optionP`, act as they are.
 
 > prop> prsm >?* p = prsm >? p
 > prop> atLeast 1 >?* p = someP p
+> prop> quantified lo hi >?* p = quantP lo hi p
 > prop> opted def >?* p = optionP def p
 
 So a `Prismoid` acts on an `Alternative`, by t'Joker',
 as a homomorphism, @atLeast 1@ to `some`, @several@ to `many`,
 & @opted@ to `optional`; & on a `Data.Monoid.Disjunctive.KleeneStarAlgebra`,
 by @Data.Profunctor.Grammar.Grammor@, @atLeast 1@ to `plusK`,
-@several@ to `starK` & @opted@ to `optK`.
+@several@ to `starK`, @quantified lo hi@ to @quantK lo hi@
+& @opted@ to `optK`.
 
 >>> let digits = runJoker (atLeast 1 >?* Joker (satisfy isDigit)) :: ReadP String
 >>> [ds | (ds, "") <- readP_to_S digits "123"]
@@ -203,17 +205,17 @@ withPrismoid pat k =
 
 {- | Exactly some number of times, or separated by `sepBy`.
 
-> prop> exactly n = inRange n (Just n)
+> prop> exactly n = quantified n (Just n)
 > prop> exactly n >?* p = replicateP n p, for @n >= 0@
 -}
 exactly :: Int -> Prismoid [a] [b] a b
-exactly n = inRange n (Just n)
+exactly n = quantified n (Just n)
 
 {- | At least some number of times, or separated by `sepBy`,
 ending with the `Alternator`'s own `someP`, or, for at least none,
 its own `manyP`.
 
-> prop> atLeast n = inRange n Nothing
+> prop> atLeast n = quantified n Nothing
 > prop> atLeast 0 = several
 > prop> atLeast 1 >?* p = someP p
 
@@ -224,12 +226,12 @@ its own `manyP`.
 []
 -}
 atLeast :: Int -> Prismoid [a] [b] a b
-atLeast n = inRange n Nothing
+atLeast n = quantified n Nothing
 
 {- | At most some number of times, trying more first,
 or separated by `sepBy`.
 
-> prop> atMost n = inRange 0 (Just n)
+> prop> atMost n = quantified 0 (Just n)
 
 >>> let digits n = runJoker (atMost n >?* Joker (satisfy isDigit)) :: ReadP String
 >>> [ds | (ds, "") <- readP_to_S (digits 2) "12"]
@@ -238,24 +240,23 @@ or separated by `sepBy`.
 []
 -}
 atMost :: Int -> Prismoid [a] [b] a b
-atMost n = inRange 0 (Just n)
+atMost n = quantified 0 (Just n)
 
-{- | Between some numbers of times, inclusive, at least a lower bound,
-& at most an upper bound, if there's one, like a regular expression's
-@{lo,hi}@, or @{lo,}@, or separated by `sepBy`.
-It takes the mandatory times first, then, unbounded,
-the `Alternator`'s own `someP` or `manyP`, or, bounded,
-the optional times, trying more first.
-It never matches where @lo > hi@, nor where @hi@ is negative.
+{- | A Kleene quantifier, between some numbers of times, inclusive,
+at least @lo@, & at most @hi@, if there's one, like a regular
+expression's @{lo,hi}@, or @{lo,}@, by the `Alternator`'s own `quantP`,
+or separated by `sepBy`.
 
->>> let digits lo hi = runJoker (inRange lo hi >?* Joker (satisfy isDigit)) :: ReadP String
+> prop> quantified lo hi >?* p = quantP lo hi p
+
+>>> let digits lo hi = runJoker (quantified lo hi >?* Joker (satisfy isDigit)) :: ReadP String
 >>> [ds | (ds, "") <- readP_to_S (digits 2 (Just 3)) "123"]
 ["123"]
 >>> [ds | n <- [1 .. 4], (ds, "") <- readP_to_S (digits 2 (Just 3)) (take n "1234")]
 ["12","123"]
 -}
-inRange :: Int -> Maybe Int -> Prismoid [a] [b] a b
-inRange lo hi = rmap sequenceA . quantP lo hi
+quantified :: Int -> Maybe Int -> Prismoid [a] [b] a b
+quantified lo hi = rmap sequenceA . quantP lo hi
 
 {- | One or zero with default. -}
 opted :: APrism a b () () -> Prismoid a b a b
@@ -422,7 +423,7 @@ so a deterministic `Alternator` sequences them greedily.
 > prop> sepBy sep (atLeast 1) p = p >:< manyP (sep >* p)
 > prop> sepBy sep several p = p >:< manyP (sep >* p) <|> asEmpty
 
-Separating `Control.Lens.Diopter.several`, `atLeast`, `atMost`, `inRange`,
+Separating `Control.Lens.Diopter.several`, `atLeast`, `atMost`, `quantified`,
 `chain1`, `chain` or `exactly`, it sequences
 lists, binary constructor patterns, or a number of repetitions;
 & separating a `Control.Lens.Monocle.Monocle`, like

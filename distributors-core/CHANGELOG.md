@@ -7,8 +7,10 @@
 - Kleene quantifiers: `quantK`, a `KleeneStarAlgebra` method, & `quantP`,
   an `Alternator` method, repeat between some numbers of times,
   @x{lo,hi}@ or @x{lo,}@, defaulting to their unfoldings, so static
-  `Alternator`s & Kleene algebras may keep counts. `inRange`, & so
-  `exactly`, `atLeast` & `atMost`, are `quantP`.
+  `Alternator`s & Kleene algebras may keep counts. `quantified`, & so
+  `exactly`, `atLeast` & `atMost`, are `quantP`. Quantifiers of an
+  expression act by their sets of counts: their sequences add counts, &
+  their quantifiers multiply them, where all of those are between.
 - More `DisjunctiveMonoid` instances: every `Alternative` of the
   dependencies, `base`, `containers`, `vector`, `transformers`, `free`,
   `lens` & `witherable`, by `empty` & `<|>`, now with lists, `Seq`s,
@@ -59,7 +61,7 @@
   a `Monocle`'s foci, every one of which focuses.
 - `Prismoid`s move to their own module, `Control.Lens.Prismoid`, from
   `Control.Lens.Bifocal`, with `opted`, `lefted`, `righted`, `chain1` &
-  `chain`; & new `exactly`, `atLeast`, `atMost` & `inRange`.
+  `chain`; & new `exactly`, `atLeast`, `atMost` & `quantified`.
 - `sepBy sep pat p`, running any `Prismoid` with a separator between
   consecutive foci, by the `Alternator`'s own `manyP`, `someP`,
   `optionalP` & `optionP`, preferring foci, greedily; so
@@ -92,7 +94,7 @@
   sequencing actions forwards & none backwards, like whitespace or a
   trailing separator, which a parser accepts & a printer omits; & their
   `Diopter`s, `skippedMany` & `skippedOptional`.
-- `inRange lo hi`, a `Prismoid` of between some numbers of times, at least
+- `quantified lo hi`, a `Prismoid` of between some numbers of times, at least
   @lo@ & at most @hi@, if @Just@, like a regular expression's @{lo,hi}@ or
   @{lo,}@; & its intervals `exactly`, `atLeast` & `atMost`.
 - `listed`, in `Control.Lens.PartialIso`, a list of items as an `IsList`,
@@ -128,7 +130,7 @@
 
 ### Performance
 
-- `exactly`, `atLeast`, `atMost` & `inRange` sequence their foci at the
+- `exactly`, `atLeast`, `atMost` & `quantified` sequence their foci at the
   target itself, & its `Applicative` once: 25-34% faster printing &
   Parsector parsing of counted repetitions.
 - `withOperators` prints left-associated chains in linear time, not
