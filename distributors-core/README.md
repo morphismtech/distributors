@@ -45,15 +45,18 @@ Contributors are welcome. The [Issues](https://github.com/morphismtech/distribut
 
 ## diagram
 
-[Fold]                        [Setter]    [Wither]      [Review]      [Bifocal]
- ^ ^                           ^    ^       ^                ^          ^  ^
- | |                           |    |       |                |          |  |
- | |                   +-------+    |       |                |          |  |
- | |                   |   +--------|-------+                |          |  |
- +-|---------------+   |   |        |                        |          |  |
-   |               |   |   |        |                        |          |  |
-[Fold1]           [Traversal]       |                        |          |  |
-  ^ ^               ^ ^ ^           |                        |          |  |
+A graph of optics inclusions.
+
+```
+[Fold]                        [Setter]    [Wither]      [Review]    [Varifocal]
+ ^ ^                           ^    ^       ^                ^           ^
+ | |                           |    |       |                |           |
+ | |                   +-------+    |       |                |           |
+ | |                   |   +--------|-------+                |           |
+ +-|---------------+   |   |        |                        |           |
+   |               |   |   |        |                        |           |
+[Fold1]           [Traversal]       |                        |        [Bifocal]
+  ^ ^               ^ ^ ^           |                        |          ^  ^
   | |               | | |           |                        |          |  |
   | |               | | |           |                    +---|----------|--+
   | |               | | |           |                    |   |          |
@@ -86,3 +89,4 @@ Contributors are welcome. The [Issues](https://github.com/morphismtech/distribut
                                 |
                                 |
                             [Equality]
+```

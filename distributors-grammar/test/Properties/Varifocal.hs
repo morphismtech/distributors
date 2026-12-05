@@ -119,10 +119,10 @@ varifocalProperties = do
             strs = [s, s ++ ".", s ++ "." ++ t, s ++ "." ++ t ++ "."]
         in map (printed cloned) strs === map (printed ended) strs
           .&&. map (parsed cloned) strs === map (parsed ended) strs
-    prop "clones inRange, printing & parsing as it does" $
+    prop "clones quantified, printing & parsing as it does" $
       \(s :: String) -> forAll (choose (0, 4)) $ \lo -> forAll (choose (0, 4)) $ \hi ->
         let range :: Varifocal' String Char
-            range = inRange lo (Just hi)
+            range = quantified lo (Just hi)
         in printed (cloneVarifocal range) s === printed range s
           .&&. parsed (cloneVarifocal range) s === parsed range s
   describe "heredocs, by delimitBy" $ do

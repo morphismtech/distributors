@@ -191,6 +191,14 @@ class (Monoid k, DisjunctiveMonoid k) => KleeneStarAlgebra k where
   > prop> quantK (n + 1) hi x = x <> quantK n (subtract 1 <$> hi) x, for @n >= 0@
   > prop> quantK (-1) hi = quantK 0 hi
   > prop> quantK 0 (Just (-1)) x = falseP
+
+  Quantifiers of an expression act by their sets of counts,
+  as in a Kleene algebra of languages, so they're equal where those are.
+  Their sequences add their counts, so they commute,
+  & their quantifiers multiply them, where all of those are between.
+
+  > prop> quantK a b x <> quantK c d x = quantK (a + c) ((+) <$> b <*> d) x
+  > prop> quantK a b (quantK c d x) = quantK (a * c) ((*) <$> b <*> d) x, for @c <= 1@, @b == Just a@, or @a > 0@ & @d == Nothing@
   -}
   quantK :: Int -> Maybe Int -> k -> k
   quantK lo hi x
