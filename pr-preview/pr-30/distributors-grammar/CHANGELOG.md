@@ -42,4 +42,8 @@
   expressions print with fewer parentheses.
 - `diffB` derives a sequence by Brzozowski's rule,
   @∂(r s) = ∂r s | δ(r) ∂s@, rather than keeping a nullable @r@ before
-  @∂s@, so the derivative of @a?b@ by @b@ no longer matches @a@.
+  @∂s@, so the derivative of @a?b@ by @b@ no longer matches @a@; &
+  follows Might, Darais & Spiewak's parsing with derivatives, memoized,
+  with nullability a least fixpoint, & derivatives of rules named by
+  their tokens, which are `Show`n, so rules may be left recursive,
+  where they hung.
