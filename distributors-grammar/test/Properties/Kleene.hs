@@ -4,6 +4,7 @@ module Properties.Kleene (kleeneProperties) where
 
 import Control.Lens.Grammar
 import Control.Monad (replicateM)
+import Data.Char (isControl)
 import Data.Foldable (for_)
 import Data.List (inits, tails)
 import Data.String (fromString)
@@ -104,6 +105,17 @@ kleeneProperties = do
       let bnf = fromString "{start} = \\q{a}|b*\n{a} = a" :: RegBnf
       read (show bnf) `shouldBe` bnf
       read (show [bnf]) `shouldBe` [bnf]
+  describe "RegString escapes control characters" $ do
+    let
+      controls = [c | c <- ['\NUL' .. '\x9F'], isControl c]
+      followers = ['A' .. 'Z'] <> ['a' .. 'z'] <> ['0' .. '9'] <> "{}"
+    it "by letter if common, & otherwise in hex" $
+      toList (RegString (terminal "\t\n\x88")) `shouldBe` "\\t\\n\\x{88}"
+    it "reads common ones in hex too" $
+      fromString "\\x{9}\\x{a}" `shouldBe` RegString (terminal "\t\n")
+    it "round trip, alone & before letters, digits & braces" $
+      for_ controls $ \c -> for_ ("" : map pure followers) $ \rest ->
+        let r = RegString (terminal (c : rest)) in reparsed r `shouldBe` r
   describe "KleeneStarAlgebra" $ do
     prop "starK x = optK (plusK x)" $ \(x :: RegEx Char) ->
       starK x == optK (plusK x)

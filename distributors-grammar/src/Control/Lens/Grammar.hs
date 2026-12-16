@@ -49,6 +49,7 @@ import Control.Lens.Grammar.RegEx
 import Control.Lens.Grammar.Token
 import Control.Lens.Grammar.Symbol
 import Data.Bifunctor.Joker
+import Data.Char (ord)
 import Data.Maybe hiding (mapMaybe)
 import Data.Monoid
 import Data.Monoid.Disjunctive
@@ -61,6 +62,7 @@ import Data.Profunctor.Grammar
 import Data.Profunctor.Grammar.Parsector
 import Data.String
 import GHC.Exts
+import Numeric (showHex)
 import Prelude hiding (filter)
 import Text.ParserCombinators.ReadP (ReadP, readP_to_S)
 import Witherable
@@ -684,7 +686,7 @@ are a context-free language.
 {atom} = \\q\q{nonterminal}|\q{class}|\(\q{regex}\)
 {category} = Ll|Lu|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
 {char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Cc}]|\\\q{char-escaped}
-{char-control} = NUL|SOH|STX|ETX|EOT|ENQ|ACK|BEL|BS|HT|LF|VT|FF|CR|SO|SI|DLE|DC1|DC2|DC3|DC4|NAK|SYN|ETB|CAN|EM|SUB|ESC|FS|GS|RS|US|DEL|PAD|HOP|BPH|NBH|IND|NEL|SSA|ESA|HTS|HTJ|VTS|PLD|PLU|RI|SS2|SS3|DCS|PU1|PU2|STS|CCH|MW|SPA|EPA|SOS|SGCI|SCI|CSI|ST|OSC|PM|APC
+{char-control} = [afnrtv]|x\{([0123456789abcdef]|10|11|12|13|14|15|16|17|18|19|1a|1b|1c|1d|1e|1f|7f|80|81|82|83|84|85|86|87|88|89|8a|8b|8c|8d|8e|8f|90|91|92|93|94|95|96|97|98|99|9a|9b|9c|9d|9e|9f)\}
 {char-escaped} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-control}
 {class} = \q{class-one-of}|\q{class-not-one-of}
 {class-category} = \\p\{\q{category}\}|\\P\{\q{category}(\|\q{category})*\}
@@ -797,72 +799,11 @@ charG = rule "char" $
     charsReserved = "()*+?[\\]^{|}"
 
     charControlG = rule "char-control" $ orP
-      [ only '\NUL' >? terminal "NUL"
-      , only '\SOH' >? terminal "SOH"
-      , only '\STX' >? terminal "STX"
-      , only '\ETX' >? terminal "ETX"
-      , only '\EOT' >? terminal "EOT"
-      , only '\ENQ' >? terminal "ENQ"
-      , only '\ACK' >? terminal "ACK"
-      , only '\BEL' >? terminal "BEL"
-      , only '\BS' >? terminal "BS"
-      , only '\HT' >? terminal "HT"
-      , only '\LF' >? terminal "LF"
-      , only '\VT' >? terminal "VT"
-      , only '\FF' >? terminal "FF"
-      , only '\CR' >? terminal "CR"
-      , only '\SO' >? terminal "SO"
-      , only '\SI' >? terminal "SI"
-      , only '\DLE' >? terminal "DLE"
-      , only '\DC1' >? terminal "DC1"
-      , only '\DC2' >? terminal "DC2"
-      , only '\DC3' >? terminal "DC3"
-      , only '\DC4' >? terminal "DC4"
-      , only '\NAK' >? terminal "NAK"
-      , only '\SYN' >? terminal "SYN"
-      , only '\ETB' >? terminal "ETB"
-      , only '\CAN' >? terminal "CAN"
-      , only '\EM' >? terminal "EM"
-      , only '\SUB' >? terminal "SUB"
-      , only '\ESC' >? terminal "ESC"
-      , only '\FS' >? terminal "FS"
-      , only '\GS' >? terminal "GS"
-      , only '\RS' >? terminal "RS"
-      , only '\US' >? terminal "US"
-      , only '\DEL' >? terminal "DEL"
-      , only '\x80' >? terminal "PAD"
-      , only '\x81' >? terminal "HOP"
-      , only '\x82' >? terminal "BPH"
-      , only '\x83' >? terminal "NBH"
-      , only '\x84' >? terminal "IND"
-      , only '\x85' >? terminal "NEL"
-      , only '\x86' >? terminal "SSA"
-      , only '\x87' >? terminal "ESA"
-      , only '\x88' >? terminal "HTS"
-      , only '\x89' >? terminal "HTJ"
-      , only '\x8A' >? terminal "VTS"
-      , only '\x8B' >? terminal "PLD"
-      , only '\x8C' >? terminal "PLU"
-      , only '\x8D' >? terminal "RI"
-      , only '\x8E' >? terminal "SS2"
-      , only '\x8F' >? terminal "SS3"
-      , only '\x90' >? terminal "DCS"
-      , only '\x91' >? terminal "PU1"
-      , only '\x92' >? terminal "PU2"
-      , only '\x93' >? terminal "STS"
-      , only '\x94' >? terminal "CCH"
-      , only '\x95' >? terminal "MW"
-      , only '\x96' >? terminal "SPA"
-      , only '\x97' >? terminal "EPA"
-      , only '\x98' >? terminal "SOS"
-      , only '\x99' >? terminal "SGCI"
-      , only '\x9A' >? terminal "SCI"
-      , only '\x9B' >? terminal "CSI"
-      , only '\x9C' >? terminal "ST"
-      , only '\x9D' >? terminal "OSC"
-      , only '\x9E' >? terminal "PM"
-      , only '\x9F' >? terminal "APC"
-      ]
+      [ only c >? terminal [e] | (c, e) <- zip "\a\t\n\v\f\r" "atnvfr" ]
+      >|< terminal "x{" >* orP
+        [ only c >? terminal (showHex (ord c) "")
+        | c <- ['\NUL' .. '\US'] <> ['\DEL' .. '\x9F'] ]
+      *< terminal "}"
 
 {- |
 `regbnfGrammar` is a context-free `Grammar` for t'RegBnf's.
@@ -874,7 +815,7 @@ That means that it can generate a self-hosted definition.
 {atom} = \\q\q{nonterminal}|\q{class}|\(\q{regex}\)
 {category} = Ll|Lu|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
 {char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Cc}]|\\\q{char-escaped}
-{char-control} = NUL|SOH|STX|ETX|EOT|ENQ|ACK|BEL|BS|HT|LF|VT|FF|CR|SO|SI|DLE|DC1|DC2|DC3|DC4|NAK|SYN|ETB|CAN|EM|SUB|ESC|FS|GS|RS|US|DEL|PAD|HOP|BPH|NBH|IND|NEL|SSA|ESA|HTS|HTJ|VTS|PLD|PLU|RI|SS2|SS3|DCS|PU1|PU2|STS|CCH|MW|SPA|EPA|SOS|SGCI|SCI|CSI|ST|OSC|PM|APC
+{char-control} = [afnrtv]|x\{([0123456789abcdef]|10|11|12|13|14|15|16|17|18|19|1a|1b|1c|1d|1e|1f|7f|80|81|82|83|84|85|86|87|88|89|8a|8b|8c|8d|8e|8f|90|91|92|93|94|95|96|97|98|99|9a|9b|9c|9d|9e|9f)\}
 {char-escaped} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-control}
 {class} = \q{class-one-of}|\q{class-not-one-of}
 {class-category} = \\p\{\q{category}\}|\\P\{\q{category}(\|\q{category})*\}
@@ -882,7 +823,7 @@ That means that it can generate a self-hosted definition.
 {class-one-of} = \q{char}|\[\q{char}*\]
 {expression} = \q{atom}\?|\q{atom}\*|\q{atom}\+|\q{atom}
 {nonterminal} = \{\q{char}*\}
-{regbnf} = \{start\} = \q{regex}(\LF\q{nonterminal} = \q{regex})*
+{regbnf} = \{start\} = \q{regex}(\n\q{nonterminal} = \q{regex})*
 {regex} = \q{alternate}
 {sequence} = \q{expression}*
 -}
@@ -924,7 +865,7 @@ usable as an intermediary for further generators like
 >>> import System.Random
 >>> let gen = mkStdGen 69
 >>> evalState (take 15 <$> regexLang) gen
-["","|","\776269","()","[]","\\[","||","|\249908","\770923*","\1008821+","\318904?","\845807|","\477898\1026934","()*","()+"]
+["","|","\776269","()","[]","\\[","\\a","||","|\770923","\1008821*","\318904+","\845807?","\477898|","\1026934\31458","()*"]
 
 >>> import Data.Tree (drawForest)
 
