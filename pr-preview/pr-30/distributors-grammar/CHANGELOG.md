@@ -40,3 +40,6 @@
   so that `RegEx`'s `Monoid` & `DisjunctiveMonoid`, & `TokenClass`'s
   `DisjunctiveMonoid`, are associative up to `==`, as tested; regular
   expressions print with fewer parentheses.
+- `diffB` derives a sequence by Brzozowski's rule,
+  @∂(r s) = ∂r s | δ(r) ∂s@, rather than keeping a nullable @r@ before
+  @∂s@, so the derivative of @a?b@ by @b@ no longer matches @a@.
