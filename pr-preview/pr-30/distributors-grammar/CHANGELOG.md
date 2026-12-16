@@ -47,3 +47,7 @@
   with nullability a least fixpoint, & derivatives of rules named by
   their tokens, which are `Show`n, so rules may be left recursive,
   where they hung.
+- Regular expressions escape control characters as @\\a@, @\\t@, @\\n@,
+  @\\v@, @\\f@ & @\\r@, & otherwise by hexadecimal codes, as @\\x{88}@,
+  rather than by names, which ran into the characters after them, @\\SO@
+  before @H@ reading back as @\\SOH@; codes read for any of them.
