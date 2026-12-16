@@ -82,7 +82,7 @@ like `someP` & `optionP`, act as they are, failing to build by
 the `Alternator`'s `Filtrator`.
 Clone `ABifocal` to apply it, by @`cloneBifocal` bif >?<* p@.
 
-> prop> prsm >?<* p = prsm Control.Lens.Prismoid.>?* p
+> prop> prsm >?<* p = Control.Lens.Prismoid.mapPrismoid prsm p
 > prop> pat >?<* p = pat Control.Lens.PartialIso.>?< p
 
 >>> let digits = runJoker (atLeast 1 >?<* Joker (satisfy isDigit))

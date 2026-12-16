@@ -169,11 +169,11 @@ varifocalProperties = do
     it "backtracks by Parsector, closing at the first line equal to its tag" $
       parsecResult (parsecG heredocG "<<A\nb\nA\n") `shouldBe` Just (Heredoc "A" ["b"])
   describe ">?<*, Bifocal's applicator" $ do
-    prop "applies a Prismoid as >?* does" $ \(s :: String) ->
+    prop "applies a Prismoid as mapPrismoid does" $ \(s :: String) ->
       parseP (atLeast 1 >?<* (anyToken :: Parsor String Maybe Char Char)) s
-        === parseP (atLeast 1 >?* (anyToken :: Parsor String Maybe Char Char)) s
+        === parseP (mapPrismoid (atLeast 1) (anyToken :: Parsor String Maybe Char Char)) s
       .&&. (($ "") <$> printP (atLeast 1 >?<* (anyToken :: Printor String Maybe Char Char)) s)
-        === (($ "") <$> printP (atLeast 1 >?* (anyToken :: Printor String Maybe Char Char)) s)
+        === (($ "") <$> printP (mapPrismoid (atLeast 1) (anyToken :: Printor String Maybe Char Char)) s)
     prop "applies a PartialIso as >?< does" $ \(s :: String) (c :: Char) ->
       parseP (satisfied isDigit >?<* (anyToken :: Parsor String Maybe Char Char)) s
         === parseP (satisfied isDigit >?< (anyToken :: Parsor String Maybe Char Char)) s
@@ -183,8 +183,8 @@ varifocalProperties = do
       (($ "") <$> printP (opted (only '0') >?<* (anyToken :: Printor String Maybe Char Char)) '0')
         `shouldBe` Just ""
   describe "Bifocal ⊂ Varifocal" $
-    prop "a Prismoid applies contextuallyT as by >?*" $ \(s :: String) ->
+    prop "a Prismoid applies contextuallyT as by mapPrismoid" $ \(s :: String) ->
       parsed (atLeast 1) s
-        === parseP (atLeast 1 >?* (anyToken :: Parsor String Maybe Char Char)) s
+        === parseP (mapPrismoid (atLeast 1) (anyToken :: Parsor String Maybe Char Char)) s
       .&&. printed (atLeast 1) s
-        === (($ "") <$> printP (atLeast 1 >?* (anyToken :: Printor String Maybe Char Char)) s)
+        === (($ "") <$> printP (mapPrismoid (atLeast 1) (anyToken :: Printor String Maybe Char Char)) s)

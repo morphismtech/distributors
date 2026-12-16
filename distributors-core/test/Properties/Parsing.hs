@@ -60,19 +60,19 @@ parsingProperties = do
       full "12" `shouldBe` []
     prop "atLeast n parses exactly the digit strings of at least n" $
       \(Digits ds) (Small k) -> let n = abs k `mod` 6 in
-        parses (rmap Identity (atLeast n >?* plainDigit)) ds
+        parses (rmap Identity (mapPrismoid (atLeast n) plainDigit)) ds
           === [ds | length ds >= n]
     prop "atMost n parses exactly the digit strings of at most n" $
       \(Digits ds) (Small k) -> let n = abs k `mod` 6 in
-        parses (rmap Identity (atMost n >?* plainDigit)) ds
+        parses (rmap Identity (mapPrismoid (atMost n) plainDigit)) ds
           === [ds | length ds <= n]
-    prop "exactly n >?* p = replicateP n p" $
+    prop "mapPrismoid (exactly n) p = replicateP n p" $
       \(Digits ds) (Small k) -> let n = abs k `mod` 6 in
-        parses (rmap Identity (exactly n >?* plainDigit)) ds
+        parses (rmap Identity (mapPrismoid (exactly n) plainDigit)) ds
           === parses (rmap Identity (replicateP n plainDigit :: Joker ReadP String String)) ds
     prop "quantified lo hi parses exactly the digit strings of lo to hi" $
       \(Digits ds) (Small a) (Small b) -> let lo = abs a `mod` 6; hi = abs b `mod` 6 in
-        parses (rmap Identity (quantified lo (Just hi) >?* plainDigit)) ds
+        parses (rmap Identity (mapPrismoid (quantified lo (Just hi)) plainDigit)) ds
           === [ds | lo <= length ds, length ds <= hi]
     prop "sepBy sep (atLeast n) & (atMost n) bound separated digits" $
       \(Digits ds) (Small k) -> let n = abs k `mod` 6; str = bracketed ds in
@@ -82,7 +82,7 @@ parsingProperties = do
           === [ds | length ds <= n]
     prop "skippedOptional skips a trailing separator, or none" $
       \(Digits ds) -> let
-          trailing = rmap Identity ((several >?* plainDigit) *< (skippedOptional >?* comma))
+          trailing = rmap Identity (mapPrismoid several plainDigit *< mapPrismoid skippedOptional comma)
         in parses trailing ds === [ds] .&&. parses trailing (ds ++ ",") === [ds]
     prop "sepBy is ambiguous only where its Prismoid is" $
       \(Digits ds0) -> let ds = take 8 ds0 in

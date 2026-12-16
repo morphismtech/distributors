@@ -11,7 +11,7 @@ import Control.Applicative
 import Control.Arrow ((+++))
 import Control.Lens (ReifiedLens (..), ReifiedPrism (..), _Just, iview, over, preview, review, set, toListOf, traverseOf, view)
 import Control.Lens.Diopter
-import Control.Lens.Prismoid (APrismoid, Prismocular (..), clonePrismoid, lefted, prismocular, atLeast, withPrismocular, withPrismoid, (>?*))
+import Control.Lens.Prismoid (APrismoid, Prismocular (..), clonePrismoid, lefted, prismocular, atLeast, withPrismocular, withPrismoid, mapPrismoid)
 import Control.Lens.Bifocal (ABifocal, Spectacle (..), cloneBifocal, spectacle, withBifocal, withSpectacle)
 import Control.Lens.PartialIso (clonePartialIso, satisfied)
 import Control.Lens.Comonocle
@@ -395,7 +395,7 @@ homogeneousProperties = do
     prop "prismocular inverts withPrismocular, without repetition" $
       \(e :: Either Int Char) (Fun _ f :: Fun Int Int) ->
         let l = lefted :: APrismoid (Either Int Char) (Either Int Char) Int Int
-        in withPrismoid (prismocular (clonePrismoid l >?* Prismocular ($ Just)))
+        in withPrismoid (prismocular (mapPrismoid (clonePrismoid l) (Prismocular ($ Just))))
           (\match build -> build . fmap f <$> match e)
           === withPrismoid l (\match build -> build . fmap f <$> match e)
     prop "withSpectacle agrees with withBifocal" $

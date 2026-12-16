@@ -100,13 +100,13 @@ repeats :: [Workload]
 repeats =
   [ Workload "manyP" (manyP digitG) digits digits
   , Workload "someP" (someP digitG) digits digits
-  , Workload "several" (several >?* digitG) digits digits
-  , Workload "atLeast 1" (atLeast 1 >?* digitG) digits digits
-  , Workload "atLeast 500" (atLeast 500 >?* digitG) digits digits
-  , Workload "atMost" (atMost size >?* digitG) digits digits
-  , Workload "exactly" (exactly size >?* digitG) digits digits
+  , Workload "several" (mapPrismoid several digitG) digits digits
+  , Workload "atLeast 1" (mapPrismoid (atLeast 1) digitG) digits digits
+  , Workload "atLeast 500" (mapPrismoid (atLeast 500) digitG) digits digits
+  , Workload "atMost" (mapPrismoid (atMost size) digitG) digits digits
+  , Workload "exactly" (mapPrismoid (exactly size) digitG) digits digits
   , Workload "replicateP" (replicateP size digitG) digits digits
-  , Workload "clonePrismoid atLeast 1" (clonePrismoid (atLeast 1) >?* digitG) digits digits
+  , Workload "clonePrismoid atLeast 1" (mapPrismoid (clonePrismoid (atLeast 1)) digitG) digits digits
   , Workload "manyTillP" (manyTillP digitG (asEmpty *< terminal ".")) (digits <> ".") digits
   , Workload "skipManyP" (skipManyP (terminal " ")) (replicate size ' ') ()
   ]

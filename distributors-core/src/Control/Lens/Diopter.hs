@@ -42,7 +42,7 @@ import GHC.Generics
 
 -- $setup
 -- >>> import Control.Lens (over)
--- >>> import Control.Lens.Prismoid ((>?*))
+-- >>> import Control.Lens.Prismoid (mapPrismoid)
 -- >>> import Data.Bifunctor.Joker (Joker (..))
 -- >>> import Data.Profunctor.Monoidal ((*<))
 -- >>> import Text.ParserCombinators.ReadP (char, readP_to_S)
@@ -132,7 +132,7 @@ several = unwrapPafb . manyP . WrapPafb
 {- | Zero or more, skipped, like `skipManyP`: sequencing any number
 of foci forwards, & none backwards.
 
->>> [r | (r, "") <- readP_to_S (runJoker ((skippedMany >?* Joker (char ' ')) *< Joker (char 'x'))) "   x"]
+>>> [r | (r, "") <- readP_to_S (runJoker (mapPrismoid skippedMany (Joker (char ' ')) *< Joker (char 'x'))) "   x"]
 [()]
 -}
 skippedMany :: Diopter () () a b
@@ -141,7 +141,7 @@ skippedMany = unwrapPafb . skipManyP . WrapPafb
 {- | Zero or one, skipped, like `skipOptionalP`: sequencing one focus
 or none forwards, & none backwards.
 
->>> [r | (r, "") <- readP_to_S (runJoker (Joker (char 'x') *< (skippedOptional >?* Joker (char ',')))) "x,"]
+>>> [r | (r, "") <- readP_to_S (runJoker (Joker (char 'x') *< mapPrismoid skippedOptional (Joker (char ',')))) "x,"]
 "x"
 -}
 skippedOptional :: Diopter () () a b

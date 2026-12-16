@@ -148,19 +148,19 @@ kleeneProperties = do
         ((x >|< y) >|< z) === (x >|< (y >|< z))
   describe "Prismoids act on KleeneStarAlgebras, by Grammor" $ do
     let grammor = Grammor :: RegEx Char -> Grammor (RegEx Char) Char Char
-    prop "atLeast 1 >?* Grammor x = Grammor (plusK x)" $ \(x :: RegEx Char) ->
-      runGrammor (atLeast 1 >?* grammor x) == plusK x
-    prop "several >?* Grammor x = Grammor (starK x)" $ \(x :: RegEx Char) ->
-      runGrammor (several >?* grammor x) == starK x
-    prop "opted def >?* Grammor x = Grammor (optK x)" $ \(x :: RegEx Char) ->
-      runGrammor (opted (only 'a') >?* grammor x) == optK x
+    prop "mapPrismoid (atLeast 1) (Grammor x) = Grammor (plusK x)" $ \(x :: RegEx Char) ->
+      runGrammor (mapPrismoid (atLeast 1) (grammor x)) == plusK x
+    prop "mapPrismoid several (Grammor x) = Grammor (starK x)" $ \(x :: RegEx Char) ->
+      runGrammor (mapPrismoid several (grammor x)) == starK x
+    prop "mapPrismoid (opted def) (Grammor x) = Grammor (optK x)" $ \(x :: RegEx Char) ->
+      runGrammor (mapPrismoid (opted (only 'a')) (grammor x)) == optK x
   describe "manyTillP & sepBy at Grammor" $ do
     prop "sepBy sep (several . several) is finite at Grammor" $ \(x :: RegEx Char) ->
       let sep = Grammor (token ',') :: Grammor (RegEx Char) () ()
           r = runGrammor (sepBy sep (several . several) (Grammor x :: Grammor (RegEx Char) Char Char))
       in r == r
-    prop "skippedMany >?* x = starK x, by Grammor" $ \(x :: RegEx Char) ->
-      runGrammor (skippedMany >?* (Grammor x :: Grammor (RegEx Char) Char Char) :: Grammor (RegEx Char) () ())
+    prop "mapPrismoid skippedMany x = starK x, by Grammor" $ \(x :: RegEx Char) ->
+      runGrammor (mapPrismoid skippedMany (Grammor x :: Grammor (RegEx Char) Char Char) :: Grammor (RegEx Char) () ())
         == starK x
     prop "manyTillP x y = starK x <> y, by Grammor" $ \(x :: RegEx Char) y ->
       runGrammor (manyTillP (Grammor x) (Grammor y) :: Grammor (RegEx Char) [()] [()])
@@ -169,9 +169,9 @@ kleeneProperties = do
     modifyMaxSize (const 8) $ do
       let
         printed :: Prismoid String String Char Char -> String -> Maybe String
-        printed pat s = ($ "") <$> printP (pat >?* (anyToken :: Printor String Maybe Char Char)) s
+        printed pat s = ($ "") <$> printP (mapPrismoid pat (anyToken :: Printor String Maybe Char Char)) s
         parsed :: Prismoid String String Char Char -> String -> Maybe (String, String)
-        parsed pat s = parseP (pat >?* (anyToken :: Parsor String Maybe Char Char)) s
+        parsed pat s = parseP (mapPrismoid pat (anyToken :: Parsor String Maybe Char Char)) s
         bounded lo hi s = lo <= length s && length s <= hi
       prop "quantified lo hi prints & parses exactly lo to hi tokens" $
         \(s :: String) -> forAll (choose (0, 4)) $ \lo -> forAll (choose (0, 4)) $ \hi ->
@@ -188,10 +188,10 @@ kleeneProperties = do
       it "skippedOptional prints nothing, & parses one or none" $ do
         let comma = token ',' :: Printor String Maybe Char Char
             comma' = token ',' :: Parsor String Maybe Char Char
-        (($ "") <$> printP (skippedOptional >?* comma) ()) `shouldBe` Just ""
-        parseP (skippedOptional >?* comma') "," `shouldBe` Just ((), "")
-        parseP (skippedOptional >?* comma') "" `shouldBe` Just ((), "")
-        parseP (skippedOptional >?* comma') "x" `shouldBe` Just ((), "x")
+        (($ "") <$> printP (mapPrismoid skippedOptional comma) ()) `shouldBe` Just ""
+        parseP (mapPrismoid skippedOptional comma') "," `shouldBe` Just ((), "")
+        parseP (mapPrismoid skippedOptional comma') "" `shouldBe` Just ((), "")
+        parseP (mapPrismoid skippedOptional comma') "x" `shouldBe` Just ((), "x")
   describe "TokenAlgebra" $ do
     it "falseP = tokenClass falseP" $
       (falseP :: RegEx Char) `shouldBe` tokenClass falseP

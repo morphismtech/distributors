@@ -15,7 +15,7 @@ module Control.Lens.Prismoid
   , Prismatoid (..), runPrismatoid
   , Prismocular (..), runPrismocular, prismocular, withPrismocular
     -- * Applicators
-  , (>?*)
+  , mapPrismoid
   , sepBy
   , withOperators
     -- * Combinators
@@ -112,10 +112,10 @@ applying it directly at the `Alternator`, without converting it
 to a concrete form, so the `Alternator`'s own methods,
 like `someP` & `optionP`, act as they are.
 
-> prop> prsm >?* p = prsm >? p
-> prop> atLeast 1 >?* p = someP p
-> prop> quantified lo hi >?* p = quantP lo hi p
-> prop> opted def >?* p = optionP def p
+> prop> mapPrismoid prsm p = prsm >? p
+> prop> mapPrismoid (atLeast 1) p = someP p
+> prop> mapPrismoid (quantified lo hi) p = quantP lo hi p
+> prop> mapPrismoid (opted def) p = optionP def p
 
 So a `Prismoid` acts on an `Alternative`, by t'Joker',
 as a homomorphism, @atLeast 1@ to `some`, @several@ to `many`,
@@ -124,13 +124,12 @@ by @Data.Profunctor.Grammar.Grammor@, @atLeast 1@ to `plusK`,
 @several@ to `starK`, @quantified lo hi@ to @quantK lo hi@
 & @opted@ to `optK`.
 
->>> let digits = runJoker (atLeast 1 >?* Joker (satisfy isDigit)) :: ReadP String
+>>> let digits = runJoker (mapPrismoid (atLeast 1) (Joker (satisfy isDigit))) :: ReadP String
 >>> [ds | (ds, "") <- readP_to_S digits "123"]
 ["123"]
 -}
-(>?*) :: Alternator p => Prismoid s t a b -> p a b -> p s t
-pat >?* p = runIdentity #. pat (Identity #. p)
-infixl 4 >?*
+mapPrismoid :: Alternator p => Prismoid s t a b -> p a b -> p s t
+mapPrismoid pat p = runIdentity #. pat (Identity #. p)
 
 {- | Clone `APrismoid` so that you can reuse the same
 monomorphically typed `Prismoid` for different purposes.
@@ -141,7 +140,7 @@ clonePrismoid pat = withPrismoid pat prismoid
 {- | Construct a `Prismoid` on pairs from components, with the same foci,
 sequencing the first's foci, then the second's.
 
->>> let p = runJoker (crossPrismoid (exactly 1) (atLeast 1) >?* Joker (satisfy isDigit))
+>>> let p = runJoker (mapPrismoid (crossPrismoid (exactly 1) (atLeast 1)) (Joker (satisfy isDigit)))
 >>> [r | (r, "") <- readP_to_S p "123"]
 [("1","23")]
 -}
@@ -154,7 +153,7 @@ crossPrismoid x y p =
 
 {- | Construct a `Prismoid` on `Either`s from components, with the same foci.
 
->>> let p = runJoker (altPrismoid (exactly 2) (exactly 1) >?* Joker (satisfy isDigit))
+>>> let p = runJoker (mapPrismoid (altPrismoid (exactly 2) (exactly 1)) (Joker (satisfy isDigit)))
 >>> [r | (r, "") <- readP_to_S p "12"]
 [Left "12"]
 -}
@@ -170,7 +169,7 @@ altPrismoid x y p = rmap (either (fmap Left) (fmap Right))
 > prop> orPrismoid x falseOptic = clonePrismoid x
 > prop> orPrismoid falseOptic y = clonePrismoid y
 
->>> let p = runJoker (orPrismoid (exactly 2) (exactly 1) >?* Joker (satisfy isDigit))
+>>> let p = runJoker (mapPrismoid (orPrismoid (exactly 2) (exactly 1)) (Joker (satisfy isDigit)))
 >>> [r | (r, "") <- readP_to_S p "1"]
 ["1"]
 -}
@@ -184,7 +183,7 @@ orPrismoid x y p = clonePrismoid x p >|< clonePrismoid y p
 like `orPrismoid`, as `falseP` is of `>|<`, & by inclusion an optic
 of every kind which ors.
 
->>> [r | (r, "") <- readP_to_S (runJoker (falseOptic >?* Joker (char 'a'))) "a"] :: [String]
+>>> [r | (r, "") <- readP_to_S (runJoker (mapPrismoid falseOptic (Joker (char 'a')))) "a"] :: [String]
 []
 -}
 falseOptic :: Prismoid s t a b
@@ -206,7 +205,7 @@ withPrismoid pat k =
 {- | Exactly some number of times, or separated by `sepBy`.
 
 > prop> exactly n = quantified n (Just n)
-> prop> exactly n >?* p = replicateP n p, for @n >= 0@
+> prop> mapPrismoid (exactly n) p = replicateP n p, for @n >= 0@
 -}
 exactly :: Int -> Prismoid [a] [b] a b
 exactly n = quantified n (Just n)
@@ -217,9 +216,9 @@ its own `manyP`.
 
 > prop> atLeast n = quantified n Nothing
 > prop> atLeast 0 = several
-> prop> atLeast 1 >?* p = someP p
+> prop> mapPrismoid (atLeast 1) p = someP p
 
->>> let digits n = runJoker (atLeast n >?* Joker (satisfy isDigit)) :: ReadP String
+>>> let digits n = runJoker (mapPrismoid (atLeast n) (Joker (satisfy isDigit))) :: ReadP String
 >>> [ds | (ds, "") <- readP_to_S (digits 2) "123"]
 ["123"]
 >>> [ds | (ds, "") <- readP_to_S (digits 2) "1"]
@@ -233,7 +232,7 @@ or separated by `sepBy`.
 
 > prop> atMost n = quantified 0 (Just n)
 
->>> let digits n = runJoker (atMost n >?* Joker (satisfy isDigit)) :: ReadP String
+>>> let digits n = runJoker (mapPrismoid (atMost n) (Joker (satisfy isDigit))) :: ReadP String
 >>> [ds | (ds, "") <- readP_to_S (digits 2) "12"]
 ["12"]
 >>> [ds | (ds, "") <- readP_to_S (digits 2) "123"]
@@ -247,9 +246,9 @@ at least @lo@, & at most @hi@, if there's one, like a regular
 expression's @{lo,hi}@, or @{lo,}@, by the `Alternator`'s own `quantP`,
 or separated by `sepBy`.
 
-> prop> quantified lo hi >?* p = quantP lo hi p
+> prop> mapPrismoid (quantified lo hi) p = quantP lo hi p
 
->>> let digits lo hi = runJoker (quantified lo hi >?* Joker (satisfy isDigit)) :: ReadP String
+>>> let digits lo hi = runJoker (mapPrismoid (quantified lo hi) (Joker (satisfy isDigit))) :: ReadP String
 >>> [ds | (ds, "") <- readP_to_S (digits 2 (Just 3)) "123"]
 ["123"]
 >>> [ds | n <- [1 .. 4], (ds, "") <- readP_to_S (digits 2 (Just 3)) (take n "1234")]
@@ -406,20 +405,21 @@ Just "ab"
 withPrismocular
   :: Alternative g
   => APrismoid s t a b -> ((s -> Maybe a) -> g b) -> g t
-withPrismocular pat = unPrismocular (clonePrismoid pat >?* Prismocular ($ Just))
+withPrismocular pat = unPrismocular $
+  mapPrismoid (clonePrismoid pat) (Prismocular ($ Just))
 
-{- | Action of a `Prismoid` on `Alternator`s, like `>?*`,
+{- | Action of a `Prismoid` on `Alternator`s, like `mapPrismoid`,
 with a separator between consecutive foci, data-free,
 so a shape of @n@ foci gets @n - 1@ separators,
 like `Data.List.intersperse`. Delimiters compose around it,
 @beg >* sepBy sep pat p *< end@.
-It applies the `Prismoid` directly, as `>?*` does, so the `Alternator`'s
+It applies the `Prismoid` directly, as `mapPrismoid` does, so the `Alternator`'s
 own `manyP`, `someP`, `optionalP` & `optionP` sequence the foci,
 by an upper triangular matrix of actions.
 It prefers sequencing foci to sequencing none,
 so a deterministic `Alternator` sequences them greedily.
 
-> prop> sepBy oneP pat p = pat >?* p
+> prop> sepBy oneP pat p = mapPrismoid pat p
 > prop> sepBy sep (atLeast 1) p = p >:< manyP (sep >* p)
 > prop> sepBy sep several p = p >:< manyP (sep >* p) <|> asEmpty
 
@@ -443,7 +443,7 @@ sepBy
   :: Alternator p
   => p () () -> Prismoid s t a b -> p a b -> p s t
 sepBy sep pat p =
-  case pat >?* UpperTriangular Nothing p (sep >* p) of
+  case mapPrismoid pat (UpperTriangular Nothing p (sep >* p)) of
     UpperTriangular noFoci firstFoci _ -> maybe firstFoci (firstFoci <|>) noFoci
 
 {- | An upper triangular matrix of actions, @[n f; 0 l]@,
