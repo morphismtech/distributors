@@ -131,11 +131,11 @@ diffB prefix (Bnf start rules) =
       SeqEmpty -> falseP
       NonTerminal nameY -> anyP (diff1B x) (rulesNamed nameY rules)
       Sequence y1 y ys ->
-        if δ (Bnf y1 rules) then y1'y2 >|< y1y2' else y1'y2
+        if δ (Bnf y1 rules) then y1'y2 >|< y2' else y1'y2
         where
           y2 = mconcat (y : ys)
           y1'y2 = diff1B x y1 <> y2
-          y1y2' = y1 <> diff1B x y2
+          y2' = diff1B x y2
       KleeneStar y -> diff1B x y <> starK y
       KleeneOpt y -> diff1B x y
       KleenePlus y -> diff1B x y <> starK y

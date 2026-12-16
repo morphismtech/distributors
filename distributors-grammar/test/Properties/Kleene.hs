@@ -3,11 +3,12 @@
 module Properties.Kleene (kleeneProperties) where
 
 import Control.Lens.Grammar
+import Control.Monad (replicateM)
 import Data.Foldable (for_)
 import Data.String (fromString)
 import GHC.Exts (fromList, toList)
 import Test.Hspec
-import Test.Hspec.QuickCheck (modifyMaxSize, prop)
+import Test.Hspec.QuickCheck (modifyMaxSize, modifyMaxSuccess, prop)
 import Test.QuickCheck
 
 #if !MIN_VERSION_QuickCheck(2,17,0)
@@ -53,6 +54,21 @@ instance Arbitrary (RegEx Char) where
         , (1, plusK <$> go (n - 1))
         , (1, optK <$> go (n - 1))
         ]
+
+-- | Regular expressions over two tokens, so that items repeat,
+-- & sequences often begin with nullable items.
+twoTokenRegEx :: Gen (RegEx Char)
+twoTokenRegEx = sized go
+  where
+    go 0 = elements [token 'a', token 'b']
+    go n = frequency
+      [ (1, go 0)
+      , (3, (<>) <$> go (n `div` 2) <*> go (n `div` 2))
+      , (1, (>|<) <$> go (n `div` 2) <*> go (n `div` 2))
+      , (2, starK <$> go (n `div` 2))
+      , (1, plusK <$> go (n `div` 2))
+      , (2, optK <$> go (n `div` 2))
+      ]
 
 kleeneProperties :: Spec
 kleeneProperties = do
@@ -191,6 +207,18 @@ kleeneProperties = do
           ]
       for_ cases $ \(word, rex) ->
         (word =~ rex) `shouldBe` (word =~ liftBnf0 rex)
+  describe "diffB, the Brzozowski derivative" $ do
+    it "a?b by b matches the empty word, not a" $ do
+      let aOptB = liftBnf0 (optK (token 'a') <> token 'b' :: RegEx Char)
+      ("" =~ diffB "b" aOptB) `shouldBe` True
+      ("a" =~ diffB "b" aOptB) `shouldBe` False
+    modifyMaxSize (const 6) $ modifyMaxSuccess (const 500) $
+      prop "w =~ diffB [c] x = (c : w) =~ x, over two tokens" $
+        forAll twoTokenRegEx $ \x -> forAll (elements "ab") $ \c ->
+          conjoin
+            [ counterexample (c : w)
+                ((w =~ diffB [c] (liftBnf0 x)) === ((c : w) =~ x))
+            | n <- [0 .. 4], w <- replicateM n "ab" ]
   describe "BooleanAlgebra TokenClass" $ do
     it "trueP = anyToken" $
       (trueP :: TokenClass Char) `shouldBe` anyToken
