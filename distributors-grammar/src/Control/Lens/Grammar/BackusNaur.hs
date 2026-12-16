@@ -29,7 +29,9 @@ import Control.Lens.Grammar.Symbol
 import Data.Bifunctor.Joker
 import Data.Coerce
 import Data.Function
-import Data.MemoTrie
+import Data.List (stripPrefix)
+import qualified Data.Map as Map
+import Data.MemoTrie (HasTrie, memo, memo2)
 import Data.Monoid.Disjunctive
 import qualified Data.Set as Set
 import Data.Set (Set)
@@ -121,52 +123,81 @@ See Might, Darais & Spiewak, [Parsing With Derivatives]
 (https://matt.might.net/papers/might2011derivatives.pdf).
 -}
 diffB
-  :: (Categorized token, HasTrie token)
+  :: (Categorized token, HasTrie token, Show token)
   => [token] -> Bnf (RegEx token) -> Bnf (RegEx token)
-diffB prefix (Bnf start rules) =
-  Bnf (foldl' (flip diff1B) start prefix) rules
+diffB w (Bnf start rules) = Bnf l (rules <> Set.fromList derived)
   where
-    -- derivative wrt 1 token, memoized
-    diff1B = memo2 $ \x -> \case
+    -- (matches? w L), short of its final (δ L)
+    l = foldl' (flip d) start w
+    -- (define/memoize (D c L))
+    d = memo2 $ \c -> \case
       SeqEmpty -> falseP
-      NonTerminal nameY -> anyP (diff1B x) (rulesNamed nameY rules)
-      Sequence y1 y ys ->
-        if δ (Bnf y1 rules) then y1'y2 >|< y2' else y1'y2
+      RegExam (OneOf as) -> if c `elem` as then mempty else falseP
+      RegExam (NotOneOf as (AndAsIn category)) ->
+        if elem c as || categorize c /= category then falseP else mempty
+      RegExam (NotOneOf as (AndNotAsIn categories)) ->
+        if elem c as || elem (categorize c) categories then falseP else mempty
+      RegExam (Alternate l1 l2 ls) -> anyP (d c) (l1 : l2 : ls)
+      Sequence l1 l2' ls
+        | δ l1 -> d c l2 >|< d c l1 <> l2
+        | otherwise -> d c l1 <> l2
         where
-          y2 = mconcat (y : ys)
-          y1'y2 = diff1B x y1 <> y2
-          y2' = diff1B x y2
-      KleeneStar y -> diff1B x y <> starK y
-      KleeneOpt y -> diff1B x y
-      KleenePlus y -> diff1B x y <> starK y
-      RegExam (OneOf chars) ->
-        if x `elem` chars then mempty else falseP
-      RegExam (NotOneOf chars (AndAsIn cat)) ->
-        if elem x chars || categorize x /= cat
-          then falseP else mempty
-      RegExam (NotOneOf chars (AndNotAsIn cats)) ->
-        if elem x chars || elem (categorize x) cats
-          then falseP else mempty
-      RegExam (Alternate y1 y2 ys) -> anyP (diff1B x) (y1 : y2 : ys)
+          l2 = mconcat (l2' : ls)
+      KleeneStar l1 -> d c l1 <> starK l1
+      KleeneOpt l1 -> d c l1
+      KleenePlus l1 -> d c l1 <> starK l1
+      NonTerminal name -> nonTerminal (named c name)
+    -- (define/fix (δ L) #:bottom #f)
+    δ = memo $ \l1 ->
+      let
+        names = fixpoint
+          (\ns -> Set.filter (any (nullable ns) . ruleOf) (reach l1))
+          Set.empty
+      in nullable names l1
+    -- names stand for nodes, a derivative's for (D c L) of its L
+    named c name = "∂" <> show c <> " " <> name
+    ruleOf name = Map.findWithDefault derivative name bodies
+      where
+        derivative = concat
+          [ d c <$> ruleOf name'
+          | c <- cs, Just name' <- [stripPrefix (named c "") name] ]
+    bodies = Map.fromListWith (flip (<>))
+      [(name, [l1]) | (name, l1) <- Set.toList rules]
+    cs = Set.toList (Set.fromList w)
+    reach l1 = fixpoint
+      (\names -> names <> foldMap (foldMap nonTerminals . ruleOf) names)
+      (nonTerminals l1)
+    derived =
+      [ (name, l1)
+      | name <- Set.toList (reach l)
+      , Map.notMember name bodies
+      , l1 <- ruleOf name ]
 
--- | Does a pattern match the empty word?
-δ :: (Categorized token, HasTrie token)
-  => Bnf (RegEx token) -> Bool
-δ (Bnf start rules) = ν start where
-  ν = memo $ \case
-    SeqEmpty -> True
-    KleeneStar _ -> True
-    KleeneOpt _ -> True
-    KleenePlus y -> ν y
-    Sequence y1 y2 ys -> all ν (y1 : y2 : ys)
-    RegExam (Alternate y1 y2 ys) -> any ν (y1 : y2 : ys)
-    NonTerminal nameY -> any ν (rulesNamed nameY rules)
-    _ -> False
+-- (δ L), given the names of rules which are nullable.
+nullable :: Set String -> RegEx token -> Bool
+nullable names = \case
+  SeqEmpty -> True
+  RegExam (Alternate l1 l2 ls) -> any (nullable names) (l1 : l2 : ls)
+  RegExam _ -> False
+  KleeneStar _ -> True
+  Sequence l1 l2 ls -> all (nullable names) (l1 : l2 : ls)
+  KleeneOpt _ -> True
+  KleenePlus l1 -> nullable names l1
+  NonTerminal name -> Set.member name names
 
-rulesNamed :: Ord rule => String -> Set (String, rule) -> Set rule
-rulesNamed nameX = foldl' (flip inserter) Set.empty where
-  inserter (nameY,y) =
-    if nameX == nameY then Set.insert y else id
+nonTerminals :: RegEx token -> Set String
+nonTerminals = \case
+  NonTerminal name -> Set.singleton name
+  Sequence l1 l2 ls -> foldMap nonTerminals (l1 : l2 : ls)
+  KleeneStar l1 -> nonTerminals l1
+  KleeneOpt l1 -> nonTerminals l1
+  KleenePlus l1 -> nonTerminals l1
+  RegExam (Alternate l1 l2 ls) -> foldMap nonTerminals (l1 : l2 : ls)
+  _ -> Set.empty
+
+-- The least fixpoint of a monotone function above a value.
+fixpoint :: Eq a => (a -> a) -> a -> a
+fixpoint f a = let a' = f a in if a' == a then a else fixpoint f a'
 
 -- instances
 instance (Ord rule, NonTerminalSymbol rule)

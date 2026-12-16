@@ -5,6 +5,7 @@ module Properties.Kleene (kleeneProperties) where
 import Control.Lens.Grammar
 import Control.Monad (replicateM)
 import Data.Foldable (for_)
+import Data.List (inits, tails)
 import Data.String (fromString)
 import GHC.Exts (fromList, toList)
 import Test.Hspec
@@ -69,6 +70,23 @@ twoTokenRegEx = sized go
       , (1, plusK <$> go (n `div` 2))
       , (2, optK <$> go (n `div` 2))
       ]
+
+-- | Patterns whose derivatives solve equations of their rules.
+derivativePatterns :: [String]
+derivativePatterns =
+  [ "{start} = a?b"
+  , "{start} = (a?b?)*a"
+  , "{start} = (a|b?)(a|b?)(a|b?)?a"
+  -- right, middle, left & hidden left recursion
+  , "{start} = \\q{s}\n{s} = a\\q{s}|b"
+  , "{start} = \\q{s}\n{s} = a\\q{s}b|"
+  , "{start} = \\q{s}\n{s} = \\q{s}a|b"
+  , "{start} = \\q{s}\n{s} = a?\\q{s}a|b"
+  -- itself, ambiguous & mutual left recursion
+  , "{start} = \\q{s}\n{s} = \\q{s}|b"
+  , "{start} = \\q{s}\n{s} = \\q{s}\\q{s}|a|"
+  , "{start} = \\q{s}\n{s} = \\q{t}a|b\n{t} = \\q{s}b|a"
+  ]
 
 kleeneProperties :: Spec
 kleeneProperties = do
@@ -219,6 +237,16 @@ kleeneProperties = do
             [ counterexample (c : w)
                 ((w =~ diffB [c] (liftBnf0 x)) === ((c : w) =~ x))
             | n <- [0 .. 4], w <- replicateM n "ab" ]
+    -- Within a time limit, as left recursion hung.
+    describe "matches suffixes as the pattern matches words" $
+      for_ derivativePatterns $ \pattern -> it (show pattern) $
+        once $ within 5000000 $
+          let bnf = liftBnf1 runRegString (runRegBnf (fromString pattern))
+          in conjoin
+            [ counterexample (show (prefix, suffix))
+                ((suffix =~ diffB prefix bnf) === (word =~ bnf))
+            | n <- [0 .. 4], word <- replicateM n "ab"
+            , (prefix, suffix) <- zip (inits word) (tails word) ]
   describe "BooleanAlgebra TokenClass" $ do
     it "trueP = anyToken" $
       (trueP :: TokenClass Char) `shouldBe` anyToken
