@@ -102,7 +102,7 @@
 - `manyTillP`, an `Alternator` method, zero or more, then the rest,
   @p* q@, trying the rest first, like parsec's @manyTill@, which a static
   `Alternator` defines without recursing, as @starK p <> q@.
-- `>?*`, the action of a `Prismoid` on `Alternator`s, applying it directly,
+- `mapPrismoid`, the action of a `Prismoid` on `Alternator`s, applying it directly,
   without a concrete form, so the `Alternator`'s own methods act.
 - `Prismatoid`, the concrete form of `Prismoid`s, a partial `Dioptrice`,
   with `APrismoid`, `prismoid`, `withPrismoid`, `clonePrismoid` &
@@ -146,7 +146,7 @@
 
 - `mapBifocal` is replaced by `>?<*`, `Bifocal`'s applicator, which
   applies a `Bifocal` directly at a partial `Alternator`, keeping its own
-  methods, like `optionP`, as `>?*` does a `Prismoid`'s, & ~25% faster
+  methods, like `optionP`, as `mapPrismoid` does a `Prismoid`'s, & ~25% faster
   than through a `Spectacle`. Apply `ABifocal` by `cloneBifocal`.
 - `Control.Lens.Internal.Distributor.NestedPrismTH` is renamed
   `Control.Lens.Prism.Nested`.
@@ -218,7 +218,7 @@
 - `SepBy` & `noSep` are removed, & `sepBy` is now the action of a
   `Prismoid` with a separator, rather than a `SepBy` smart constructor:
   delimiters compose around it, `beg >* sepBy sep pat p *< end`; with
-  no separator, `sepBy oneP pat = (pat >?*)`.
+  no separator, `sepBy oneP pat = mapPrismoid pat`.
 - The grammars move to their own package, `distributors-grammar`:
   `Control.Lens.Grammar` & its `BackusNaur`, `Machine`, `RegEx`, `Symbol`
   & `Token` modules, `Control.Monad.Fail.Try`, `Data.Profunctor.Grammar`
