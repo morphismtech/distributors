@@ -779,9 +779,43 @@ instance Json Ambiguous where
 
 jsonErrorSpec :: Spec
 jsonErrorSpec = describe "jsonParse errors" $ do
-  it "fails to decode text which isn't JSON, by aeson's message" $
+  it "fails to decode text which isn't JSON, by aeson's message" $ do
     either errorText show (jsonDecode @Int "[1,")
       `shouldBe` "Error in $: Unexpected end-of-input, expecting JSON value"
+    either errorText show (jsonDecode @Int "1 x")
+      `shouldBe` "Error in $: Trailing garbage"
+  it "decodes errors identically to jsonParse" $ do
+    let
+      sameError :: forall a. Json a => Value -> Expectation
+      sameError v =
+        (() <$ jsonDecode @a (encode v)) `shouldBe` (() <$ jsonParse @a v)
+    sameError @Counted (toJSON (-1 :: Int))
+    sameError @Int (toJSON (1.5 :: Double))
+    sameError @Natural (toJSON (-1 :: Int))
+    sameError @Color (String "Purple")
+    sameError @(Maybe Int) (String "x")
+    sameError @(Either Int Text) (object ["Middle" .= (1 :: Int)])
+    sameError @(Either Int Text)
+      (object ["Left" .= (1 :: Int), "extra" .= (2 :: Int)])
+    sameError @Shape (object ["tag" .= ("Triangle" :: Text)])
+    sameError @Shape
+      (object ["tag" .= ("Circle" :: Text), "contents" .= ("x" :: Text)])
+    sameError @Point (object ["px" .= (1 :: Int), "py" .= ("x" :: Text)])
+    sameError @Point (object ["px" .= (1 :: Int)])
+    sameError @Closed (object ["closed" .= (1 :: Int), "extra" .= (2 :: Int)])
+    sameError @Closed (object ["extra" .= (2 :: Int)])
+    sameError @[Int] (toJSON [toJSON (1 :: Int), String "x"])
+    sameError @(Map Text Int) (object ["a" .= (1 :: Int), "b" .= True])
+    sameError @(Int, Text) (toJSON [1 :: Int])
+    sameError @(Int, Text) (toJSON [toJSON (1 :: Int), toJSON (2 :: Int)])
+    sameError @(Int, Text)
+      (toJSON [toJSON (1 :: Int), String "a", toJSON (2 :: Int)])
+    sameError @Ambiguous (object ["x" .= ("s" :: Text)])
+  it "decodes duplicate object keys like aeson and rejects huge exponents" $ do
+    (toJSON <$> jsonDecode @Point "{\"px\":1,\"py\":2,\"px\":3}")
+      `shouldBe` Right (toJSON (Point 3 2))
+    (jsonParse @Integer <$> decode "1e1000000")
+      `shouldBe` Just (jsonDecode @Integer "1e1000000")
   it "filters what's parsed" $ do
     jsonParse @Counted (toJSON (1 :: Int)) `shouldBe` Right (Counted 1)
     parseError @Counted (toJSON (-1 :: Int)) `shouldBe`
@@ -848,6 +882,8 @@ aesonCompat gen = it (show (typeRep (Proxy @a))) $
     let value = toJSON a
     in encodeCompat a
       .&&. parsed (jsonParse @a value)
+        === parsed (parseEither (parseJSON @a) value)
+      .&&. parsed (jsonDecode @a (encode value))
         === parsed (parseEither (parseJSON @a) value)
   where
     parsed :: Either e a -> Maybe Value

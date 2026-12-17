@@ -134,11 +134,14 @@ import Control.Lens
 import Control.Lens.Grammar
 import Control.Lens.Comonocle (AComonocle, withComonocle)
 import Control.Monad
-import Control.Monad.ST (runST)
+import Control.Monad.ST (ST, runST)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Reader (ReaderT, ask, local, runReaderT)
 import Control.Monad.Trans.State.Strict
 import Data.Aeson qualified as Aeson
+import Data.Aeson.Decoding qualified as Decoding
+import Data.Aeson.Decoding.ByteString.Lazy qualified as DecodingLazy
+import Data.Aeson.Decoding.Tokens qualified as Tokens
 import Data.Aeson.Encoding (Encoding)
 import Data.Aeson.Encoding qualified as Encoding
 import Data.Aeson.Encoding.Internal qualified as EncodingInternal
@@ -150,6 +153,7 @@ import Data.Aeson.Text (encodeToLazyText)
 import Data.Aeson.Types
   (DotNetTime (..), JSONPathElement (..), Object, Value (..))
 import Data.Aeson.Types qualified as Aeson (Parser, parserThrowError)
+import Data.Bits (testBit, unsafeShiftL, (.|.))
 import Data.Char (isAlpha, isAlphaNum, isDigit, isUpper)
 import Data.ByteString.Builder qualified as Builder
 import Data.ByteString.Lazy qualified as LByteString
@@ -254,6 +258,7 @@ import Numeric.Natural (Natural)
 import System.IO (Handle, hPutStr)
 import Text.ParserCombinators.ReadP (readP_to_S)
 import Type.Reflection
+import Unsafe.Coerce (unsafeCoerce)
 import Witherable qualified
 
 -- $setup
@@ -333,9 +338,7 @@ jsonParse = runJsonParsor json
 failing by its message for text which isn't JSON.
 -}
 jsonDecode :: Json a => LByteString.ByteString -> Either JsonError a
-jsonDecode bytes = case Aeson.eitherDecode bytes of
-  Left syntax -> Left (JsonError [] [] (Just (Left syntax)) JsonMismatch [])
-  Right v -> jsonParse v
+jsonDecode = runJsonDecodorTop json
 {-# INLINE jsonDecode #-}
 
 -- | `Data.Aeson.toJSON`
@@ -1033,33 +1036,35 @@ instance JsonVal JsonParsor where
               Right _ -> firstError (j + 1) limit fallback
     v -> jsonMismatch "array" v
   {-# INLINE jsonArray #-}
-  jsonTuple tup = jsonParsor $ \case
-    Array arr | Just (n, fixed) <- tupParsorFixed parsor ->
-      fixed arr 0 >>= \b ->
-        if n == Vector.length arr then Right b
-        else jsonMissing (countElements n) (Just (Array arr))
-    Array arr ->
-      let
-        outcomes = runTupParsor parsor arr 0
-        incomplete = \case
-          Left err -> err
-          Right (_, n) ->
-            JsonError [] [countElements n] (Just (Right (Array arr)))
-              JsonMissing []
-      in
-        case [b | Right (b, n) <- outcomes, n == Vector.length arr] of
-          b : _ -> Right b
-          [] -> Left (foldl jsonOrElse unexpected (map incomplete outcomes))
-            where
-              unexpected =
-                JsonError [] [] (Just (Right (Array arr))) JsonMismatch []
-    v -> jsonMismatch "array" v
-    where
-      parsor = tup @TupParsor
+  jsonTuple tup = tupleParsor (tup @TupParsor)
   jsonObject obj = objectParsor False obj
   jsonObjectStrict obj = objectParsor True obj
   {-# INLINE jsonObject #-}
   {-# INLINE jsonObjectStrict #-}
+
+tupleParsor :: TupParsor a b -> JsonParsor a b
+tupleParsor parsor = jsonParsor $ \case
+  Array arr | Just (n, fixed) <- tupParsorFixed parsor ->
+    fixed arr 0 >>= \b ->
+      if n == Vector.length arr then Right b
+      else jsonMissing (countElements n) (Just (Array arr))
+  Array arr ->
+    let
+      outcomes = runTupParsor parsor arr 0
+      incomplete = \case
+        Left err -> err
+        Right (_, n) ->
+          JsonError [] [countElements n] (Just (Right (Array arr)))
+            JsonMissing []
+    in
+      case [b | Right (b, n) <- outcomes, n == Vector.length arr] of
+        b : _ -> Right b
+        [] -> Left (foldl jsonOrElse unexpected (map incomplete outcomes))
+          where
+            unexpected =
+              JsonError [] [] (Just (Right (Array arr))) JsonMismatch []
+  v -> jsonMismatch "array" v
+{-# INLINE tupleParsor #-}
 
 {- | Parse an t'Object' by its properties, and, if it's rejecting,
 reject the first property which isn't named, as `jsonObjectStrict`'s
@@ -1252,6 +1257,619 @@ duplicateKey keys
 
 showKey :: Key -> String
 showKey = show . Key.toText
+
+-- Decoding interpreters --
+
+-- | A CPS decoder over @aeson@'s streaming `Tokens.Tokens`.
+type Decode b =
+  forall k r
+   . Tokens.Tokens k String -> (b -> k -> r) -> (JsonError -> r) -> r
+
+-- | t'JsonDecodor' decodes a `Tokens.Tokens` stream directly without `Value`.
+data JsonDecodor a b = JsonDecodor
+  { runJsonDecodor :: Decode b
+  , decodorText :: Maybe (Text -> b)
+  }
+
+decodor :: Decode b -> JsonDecodor a b
+decodor d = JsonDecodor d Nothing
+{-# INLINE decodor #-}
+
+runJsonDecodorTop
+  :: JsonDecodor a b -> LByteString.ByteString -> Either JsonError b
+runJsonDecodorTop dec bytes =
+  runJsonDecodor dec (DecodingLazy.lbsToTokens bytes)
+    (\b trailing ->
+      if LByteString.all isJsonSpace trailing
+        then Right b
+        else Left (syntaxError "Trailing garbage"))
+    Left
+  where
+    isJsonSpace w = w == 0x20 || w == 0x0a || w == 0x0d || w == 0x09
+{-# INLINE runJsonDecodorTop #-}
+
+syntaxError :: String -> JsonError
+syntaxError syntax = JsonError [] [] (Just (Left syntax)) JsonMismatch []
+
+isSyntaxError :: JsonError -> Bool
+isSyntaxError err = case jsonErrorFound err of
+  Just (Left _) -> True
+  _ -> False
+
+errUnexpected :: Value -> JsonError
+errUnexpected v = JsonError [] [] (Just (Right v)) JsonMismatch []
+
+errMismatch :: String -> Value -> JsonError
+errMismatch expected v =
+  JsonError [] [expected] (Just (Right v)) JsonMismatch []
+
+errMissing :: String -> Value -> JsonError
+errMissing expected v =
+  JsonError [] [expected] (Just (Right v)) JsonMissing []
+
+prefixAt :: JSONPathElement -> JsonError -> JsonError
+prefixAt el err
+  | isSyntaxError err = err
+  | otherwise = err {jsonErrorPath = el : jsonErrorPath err}
+
+failToken
+  :: Tokens.Tokens k String -> (Value -> JsonError) -> (JsonError -> r) -> r
+failToken tk mkErr err = case Decoding.toEitherValue tk of
+  Left syntax -> err (syntaxError syntax)
+  Right (v, _) -> err (mkErr v)
+
+attachFound :: Tokens.Tokens k String -> JsonError -> JsonError
+attachFound tk err = case jsonErrorFound err of
+  Nothing -> case Decoding.toEitherValue tk of
+    Left syntax -> syntaxError syntax
+    Right (v, _) -> err {jsonErrorFound = Just (Right v)}
+  Just _ -> err
+
+valueToTokens :: Value -> k -> Tokens.Tokens k String
+valueToTokens val k = case val of
+  Null -> Tokens.TkLit Tokens.LitNull k
+  Bool True -> Tokens.TkLit Tokens.LitTrue k
+  Bool False -> Tokens.TkLit Tokens.LitFalse k
+  Number s -> Tokens.TkNumber (Tokens.NumScientific s) k
+  String t -> Tokens.TkText t k
+  Array arr -> Tokens.TkArrayOpen (goArr 0)
+    where
+      n = Vector.length arr
+      goArr i
+        | i >= n = Tokens.TkArrayEnd k
+        | otherwise = Tokens.TkItem
+            (valueToTokens (Vector.unsafeIndex arr i) (goArr (i + 1)))
+  Object o -> Tokens.TkRecordOpen (goObj (KeyMap.toList o))
+    where
+      goObj = \case
+        [] -> Tokens.TkRecordEnd k
+        (key, v) : rest -> Tokens.TkPair key (valueToTokens v (goObj rest))
+
+parseViaDecodor :: JsonDecodor a b -> JsonParsor a b
+parseViaDecodor p = jsonParsor $ \v ->
+  runJsonDecodor p (valueToTokens v ()) (\b _ -> Right b) Left
+
+fallbackDecodor :: JsonParsor a b -> Decode b
+fallbackDecodor p tk ok err = case Decoding.toEitherValue tk of
+  Left syntax -> err (syntaxError syntax)
+  Right (v, k) -> case runJsonParsor p v of
+    Left e -> err e
+    Right b -> ok b k
+
+skipTokens :: Tokens.Tokens k String -> Either String k
+skipTokens = \case
+  Tokens.TkLit _ k -> Right k
+  Tokens.TkText _ k -> Right k
+  Tokens.TkNumber _ k -> Right k
+  Tokens.TkArrayOpen arr -> skipArray arr
+  Tokens.TkRecordOpen record -> skipRecord record
+  Tokens.TkErr e -> Left e
+  where
+    skipArray = \case
+      Tokens.TkItem v -> skipTokens v >>= skipArray
+      Tokens.TkArrayEnd k -> Right k
+      Tokens.TkArrayErr e -> Left e
+    skipRecord = \case
+      Tokens.TkPair _ v -> skipTokens v >>= skipRecord
+      Tokens.TkRecordEnd k -> Right k
+      Tokens.TkRecordErr e -> Left e
+
+tokenScientific :: Tokens.Number -> Scientific
+tokenScientific = \case
+  Tokens.NumInteger i -> fromInteger i
+  Tokens.NumDecimal s -> s
+  Tokens.NumScientific s -> s
+{-# INLINE tokenScientific #-}
+
+tokenDouble :: Tokens.Number -> Double
+tokenDouble = \case
+  Tokens.NumInteger i -> fromInteger i
+  Tokens.NumDecimal s -> toRealFloat s
+  Tokens.NumScientific s -> toRealFloat s
+{-# INLINE tokenDouble #-}
+
+decodeNumber :: (Tokens.Number -> Maybe b) -> Decode b
+decodeNumber match tk ok err = case tk of
+  Tokens.TkNumber num k -> case match num of
+    Just b -> b `seq` ok b k
+    Nothing -> failToken tk errUnexpected err
+  Tokens.TkErr e -> err (syntaxError e)
+  _ -> failToken tk (errMismatch "number") err
+{-# INLINE decodeNumber #-}
+
+decodeBoundedInt :: forall a. (Integral a, Bounded a) => Decode a
+decodeBoundedInt = decodeNumber $ \case
+  Tokens.NumInteger i | i >= lo && i <= hi -> Just (fromInteger i)
+  Tokens.NumDecimal s -> toBoundedInteger s
+  Tokens.NumScientific s -> toBoundedInteger s
+  _ -> Nothing
+  where
+    lo = toInteger (minBound @a)
+    hi = toInteger (maxBound @a)
+{-# INLINE decodeBoundedInt #-}
+
+newtype Dec b = Dec (Decode b)
+
+data FixedTup b = FixedTup !Int
+  (forall k r
+   . Int -> Tokens.TkArray k String
+  -> (b -> Tokens.TkArray k String -> r)
+  -> (JsonError -> r) -> r)
+
+-- | Fixed-arity tuple decoder, or fallback to t'TupParsor' for variadic ones.
+data TupDecodor a b = TupDecodor
+  { tupDecodorFixed :: Maybe (FixedTup b)
+  , tupDecodorParsor :: TupParsor a b
+  }
+
+data FieldSlot = FieldSlot !Int (Dec Exts.Any)
+
+data ObjShape b = ObjShape
+  !Int
+  (DList (Key, Dec Exts.Any))
+  (forall r
+   . Int -> Word64 -> SmallArray Exts.Any
+  -> (JsonError -> r) -> (b -> r) -> r)
+
+-- | Single-shape streaming object decoder, or fallback to t'ObjParsor'.
+data ObjDecodor a b = ObjDecodor
+  { objDecodorShape :: Maybe (ObjShape b)
+  , objDecodorParsor :: ObjParsor a b
+  }
+
+unsetSlot :: Exts.Any
+unsetSlot = unsafeCoerce ()
+
+instance Functor (JsonDecodor a) where
+  fmap f p = JsonDecodor
+    (\tk ok err -> runJsonDecodor p tk
+      (\b k -> let y = f b in y `seq` ok y k) err)
+    ((f .) <$> decodorText p)
+  {-# INLINE fmap #-}
+instance Witherable.Filterable (JsonDecodor a) where
+  mapMaybe = dimapMaybe Just
+instance Filtrator JsonDecodor
+instance Profunctor JsonDecodor where
+  dimap _ g = fmap g . coerce
+  lmap _ = coerce
+  _ #. p = coerce p
+  p .# _ = coerce p
+  {-# INLINE dimap #-}
+  {-# INLINE lmap #-}
+  {-# INLINE (#.) #-}
+  {-# INLINE (.#) #-}
+instance Choice JsonDecodor where
+  left' = fmap Left . coerce
+  right' = fmap Right . coerce
+instance Cochoice JsonDecodor where
+  unleft p = decodor $ \tk ok err -> runJsonDecodor p tk
+    (\e k -> either (\b -> ok b k) (\_ -> failToken tk errUnexpected err) e)
+    err
+  unright p = decodor $ \tk ok err -> runJsonDecodor p tk
+    (\e k -> either (\_ -> failToken tk errUnexpected err) (\b -> ok b k) e)
+    err
+instance CocartesianMonoidal JsonDecodor where
+  zeroP = falseP
+  p >+< q = decodor $ \tk ok err -> runJsonDecodor p tk
+    (\b k -> ok (Left b) k)
+    (\e1 -> if isSyntaxError e1
+      then err e1
+      else runJsonDecodor q tk
+        (\d k -> ok (Right d) k)
+        (\e2 -> err (if isSyntaxError e2 then e2 else jsonOrElse e1 e2)))
+  {-# INLINE (>+<) #-}
+instance CocartesianChoice JsonDecodor
+instance DisjunctiveMonoid (JsonDecodor a b) where
+  falseP = decodor $ \tk _ err -> failToken tk errUnexpected err
+  p >|< q = decodor $ \tk ok err -> runJsonDecodor p tk ok $ \e1 ->
+    if isSyntaxError e1
+      then err e1
+      else runJsonDecodor q tk ok $ \e2 ->
+        err (if isSyntaxError e2 then e2 else jsonOrElse e1 e2)
+  {-# INLINE (>|<) #-}
+instance BackusNaurForm (JsonDecodor a b) where
+  rule name p = JsonDecodor
+    (\tk ok err -> runJsonDecodor p tk ok $ \e ->
+      err (if isSyntaxError e then e else jsonRelabel (unqualified name) e))
+    (decodorText p)
+  ruleRec name f = fix (rule name . f)
+  {-# INLINE rule #-}
+instance (x ~ (), y ~ ()) => IsString (JsonDecodor x y) where
+  fromString s = decodor $ \tk ok err -> case tk of
+    Tokens.TkText t k | t == literal -> ok () k
+    Tokens.TkText t _ -> err
+      (JsonError [] [show s] (Just (Right (String t))) JsonIlliteral [])
+    Tokens.TkErr e -> err (syntaxError e)
+    _ -> failToken tk
+      (\v -> JsonError [] [show s] (Just (Right v)) JsonIlliteral []) err
+    where
+      literal = Text.pack s
+  {-# INLINE fromString #-}
+instance JsonStr JsonDecodor where
+  jsonText = JsonDecodor
+    (\tk ok err -> case tk of
+      Tokens.TkText t k -> ok t k
+      Tokens.TkErr e -> err (syntaxError e)
+      _ -> failToken tk (errMismatch "string") err)
+    (Just id)
+  {-# INLINE jsonText #-}
+  jsonEnumWith _ table = decodor $ \tk ok err -> case tk of
+    Tokens.TkText t k -> case HashMap.lookup t tableMap of
+      Just a -> ok a k
+      Nothing -> err
+        (JsonError [] expected (Just (Right (String t))) JsonMismatch [])
+    Tokens.TkErr e -> err (syntaxError e)
+    _ -> failToken tk
+      (\v -> JsonError [] expected (Just (Right v)) JsonMismatch []) err
+    where
+      tableMap = HashMap.fromList table
+      expected = [show (Text.unpack literal) | (literal, _) <- table]
+  {-# INLINE jsonEnumWith #-}
+instance JsonVal JsonDecodor where
+  jsonNull = decodor $ \tk ok err -> case tk of
+    Tokens.TkLit Tokens.LitNull k -> ok () k
+    Tokens.TkErr e -> err (syntaxError e)
+    _ -> failToken tk (errMismatch "null") err
+  jsonNullable p = decodor $ \tk ok err -> case tk of
+    Tokens.TkLit Tokens.LitNull k -> ok Nothing k
+    Tokens.TkErr e -> err (syntaxError e)
+    _ -> runJsonDecodor p tk
+      (\b k -> ok (Just b) k)
+      (\e -> if isSyntaxError e
+        then err e
+        else failToken tk (\v -> jsonOrElse (errMismatch "null" v) e) err)
+  jsonBool = decodor $ \tk ok err -> case tk of
+    Tokens.TkLit Tokens.LitTrue k -> ok True k
+    Tokens.TkLit Tokens.LitFalse k -> ok False k
+    Tokens.TkErr e -> err (syntaxError e)
+    _ -> failToken tk (errMismatch "boolean") err
+  jsonNumber = decodor (decodeNumber (Just . tokenScientific))
+  jsonInt = decodor decodeBoundedInt
+  jsonInt8 = decodor decodeBoundedInt
+  jsonInt16 = decodor decodeBoundedInt
+  jsonInt32 = decodor decodeBoundedInt
+  jsonInt64 = decodor decodeBoundedInt
+  jsonWord = decodor decodeBoundedInt
+  jsonWord8 = decodor decodeBoundedInt
+  jsonWord16 = decodor decodeBoundedInt
+  jsonWord32 = decodor decodeBoundedInt
+  jsonWord64 = decodor decodeBoundedInt
+  jsonInteger = decodor $ decodeNumber $ \case
+    Tokens.NumInteger i -> Just i
+    Tokens.NumDecimal s -> preview _Integer s
+    Tokens.NumScientific s -> preview _Integer s
+  jsonNatural = decodor $ decodeNumber $ \case
+    Tokens.NumInteger i | i >= 0 -> Just (fromInteger i)
+    Tokens.NumDecimal s -> preview _Natural s
+    Tokens.NumScientific s -> preview _Natural s
+    _ -> Nothing
+  jsonDouble = decodor (decodeNumber (Just . tokenDouble))
+  jsonValue = decodor $ \tk ok err -> case Decoding.toEitherValue tk of
+    Left syntax -> err (syntaxError syntax)
+    Right (v, k) -> ok v k
+  jsonArray p = decodor $ \tk ok err -> case tk of
+    Tokens.TkArrayOpen arr0 -> go 0 [] arr0
+      where
+        go i acc = \case
+          Tokens.TkArrayEnd k -> ok (reverse acc) k
+          Tokens.TkArrayErr e -> err (syntaxError e)
+          Tokens.TkItem v -> runJsonDecodor p v
+            (\b rest -> let i' = i + 1 in i' `seq` go i' (b : acc) rest)
+            (\e -> err (prefixAt (Index i) e))
+    Tokens.TkErr e -> err (syntaxError e)
+    _ -> failToken tk (errMismatch "array") err
+  jsonTag k p = decodor $ \tk ok err -> case tk of
+    Tokens.TkRecordOpen (Tokens.TkPair k' v) | k' == key ->
+      runJsonDecodor p v
+        (\b -> \case
+          Tokens.TkRecordEnd rest -> ok b rest
+          Tokens.TkRecordErr e -> err (syntaxError e)
+          Tokens.TkPair extra ev ->
+            failToken ev (prefixAt (Key extra) . errUnexpected) err)
+        (\e -> err (prefixAt (Key k') e))
+    Tokens.TkRecordOpen _ ->
+      fallbackDecodor (objectParsor True (k !: parseViaDecodor p)) tk ok err
+    Tokens.TkErr e -> err (syntaxError e)
+    _ -> failToken tk (errMismatch "object") err
+    where
+      key = Key.fromText k
+  jsonMap = decodeMapWith Map.empty Map.insert
+  jsonHashMap = decodeMapWith HashMap.empty HashMap.insert
+  jsonTuple tup = case tupDecodorFixed dec of
+    Just (FixedTup n run) -> decodor $ \tk ok err -> case tk of
+      Tokens.TkArrayOpen arr -> run 0 arr
+        (\b rest -> case rest of
+          Tokens.TkArrayEnd k -> ok b k
+          Tokens.TkArrayErr e -> err (syntaxError e)
+          Tokens.TkItem _ ->
+            failToken tk (errMissing (countElements n)) err)
+        (\e -> err (attachFound tk e))
+      Tokens.TkErr e -> err (syntaxError e)
+      _ -> failToken tk (errMismatch "array") err
+    Nothing -> decodor (fallbackDecodor (tupleParsor (tupDecodorParsor dec)))
+    where
+      dec = tup @TupDecodor
+  jsonObject obj = objectDecodor False (obj @ObjDecodor)
+  jsonObjectStrict obj = objectDecodor True (obj @ObjDecodor)
+  {-# INLINE jsonNull #-}
+  {-# INLINE jsonNullable #-}
+  {-# INLINE jsonBool #-}
+  {-# INLINE jsonNumber #-}
+  {-# INLINE jsonInt #-}
+  {-# INLINE jsonInt8 #-}
+  {-# INLINE jsonInt16 #-}
+  {-# INLINE jsonInt32 #-}
+  {-# INLINE jsonInt64 #-}
+  {-# INLINE jsonWord #-}
+  {-# INLINE jsonWord8 #-}
+  {-# INLINE jsonWord16 #-}
+  {-# INLINE jsonWord32 #-}
+  {-# INLINE jsonWord64 #-}
+  {-# INLINE jsonInteger #-}
+  {-# INLINE jsonNatural #-}
+  {-# INLINE jsonDouble #-}
+  {-# INLINE jsonValue #-}
+  {-# INLINE jsonArray #-}
+  {-# INLINE jsonTag #-}
+  {-# INLINE jsonMap #-}
+  {-# INLINE jsonHashMap #-}
+  {-# INLINE jsonTuple #-}
+  {-# INLINE jsonObject #-}
+  {-# INLINE jsonObjectStrict #-}
+
+decodeMapWith
+  :: m
+  -> (b -> d -> m -> m)
+  -> (forall k. JsonStr k => k a b)
+  -> JsonDecodor c d
+  -> JsonDecodor m0 m
+decodeMapWith emptyMap insertEntry key p = decodor $ \tk ok err -> case tk of
+  Tokens.TkRecordOpen rec0 -> case decodorText keyDec of
+    Just keyOf -> goText emptyMap rec0
+      where
+        goText acc = \case
+          Tokens.TkRecordEnd k -> ok acc k
+          Tokens.TkRecordErr e -> err (syntaxError e)
+          Tokens.TkPair k v -> runJsonDecodor p v
+            (\b rest ->
+              let acc' = insertEntry (keyOf (Key.toText k)) b acc
+              in acc' `seq` goText acc' rest)
+            (\e -> err (prefixAt (Key k) e))
+    Nothing -> goKey emptyMap rec0
+      where
+        goKey acc = \case
+          Tokens.TkRecordEnd k -> ok acc k
+          Tokens.TkRecordErr e -> err (syntaxError e)
+          Tokens.TkPair k v ->
+            runJsonDecodor keyDec (Tokens.TkText (Key.toText k) ())
+              (\kVal _ -> runJsonDecodor p v
+                (\b rest ->
+                  let acc' = insertEntry kVal b acc
+                  in acc' `seq` goKey acc' rest)
+                (\e -> err (prefixAt (Key k) e)))
+              (\e -> err (prefixAt (Key k) e))
+  Tokens.TkErr e -> err (syntaxError e)
+  _ -> failToken tk (errMismatch "object") err
+  where
+    keyDec = key @JsonDecodor
+{-# INLINE decodeMapWith #-}
+
+objectDecodor :: forall a b. Bool -> ObjDecodor a b -> JsonDecodor a b
+objectDecodor rejecting obj = case objDecodorShape obj of
+  Just (ObjShape n fieldsD build)
+    | n <= 64
+    , fields <- DList.toList fieldsD
+    , isNothing (duplicateKey (map fst fields)) ->
+        let
+          slots = HashMap.fromList
+            (zipWith (\i (k, d) -> (k, FieldSlot i d)) [0 ..] fields)
+          decodeObj :: Decode b
+          decodeObj tk ok err = case tk of
+            Tokens.TkRecordOpen rec0 ->
+              case runST (goObj tk rec0) of
+                Left e -> err e
+                Right Nothing -> fallbackDecodor parsor tk ok err
+                Right (Just (b, k)) -> ok b k
+            Tokens.TkErr e -> err (syntaxError e)
+            _ -> failToken tk (errMismatch "object") err
+          goObj
+            :: Tokens.Tokens k String
+            -> Tokens.TkRecord k String
+            -> ST s (Either JsonError (Maybe (b, k)))
+          goObj tk r0 = do
+            arr <- newSmallArray n unsetSlot
+            let
+              loop seen = \case
+                Tokens.TkRecordEnd k -> do
+                  frozen <- unsafeFreezeSmallArray arr
+                  build 0 seen frozen
+                    (\e -> pure (Left (attachFound tk e)))
+                    (\b -> pure (Right (Just (b, k))))
+                Tokens.TkRecordErr e -> pure (Left (syntaxError e))
+                Tokens.TkPair k v -> case HashMap.lookup k slots of
+                  Just (FieldSlot idx (Dec dec)) -> dec v
+                    (\val rest -> do
+                      writeSmallArray arr idx val
+                      let seen' = seen .|. unsafeShiftL 1 idx
+                      seen' `seq` loop seen' rest)
+                    (\e -> pure (Left (prefixAt (Key k) e)))
+                  Nothing
+                    | rejecting -> pure (Right Nothing)
+                    | otherwise -> case skipTokens v of
+                        Left syntax -> pure (Left (syntaxError syntax))
+                        Right rest -> loop seen rest
+            loop (0 :: Word64) r0
+        in decodor decodeObj
+  _ -> decodor (fallbackDecodor parsor)
+  where
+    parsor = objectParsor rejecting (objDecodorParsor obj)
+{-# INLINE objectDecodor #-}
+
+instance Functor FixedTup where
+  fmap f (FixedTup n run) = FixedTup n $ \i arr ok err ->
+    run i arr (\b rest -> let y = f b in y `seq` ok y rest) err
+  {-# INLINE fmap #-}
+instance Applicative FixedTup where
+  pure b = FixedTup 0 (\_ arr ok _ -> ok b arr)
+  FixedTup n0 run0 <*> FixedTup n1 run1 = FixedTup (n0 + n1) $ \i arr ok err ->
+    run0 i arr
+      (\f rest -> run1 (i + n0) rest
+        (\x rest' -> let y = f x in y `seq` ok y rest') err)
+      err
+  {-# INLINE pure #-}
+  {-# INLINE (<*>) #-}
+
+instance Functor (TupDecodor a) where
+  fmap f (TupDecodor fixed p) = TupDecodor (fmap f <$> fixed) (fmap f p)
+  {-# INLINE fmap #-}
+instance Applicative (TupDecodor a) where
+  pure b = TupDecodor (Just (pure b)) (pure b)
+  TupDecodor fixed0 p0 <*> TupDecodor fixed1 p1 =
+    TupDecodor (liftA2 (<*>) fixed0 fixed1) (p0 <*> p1)
+  {-# INLINE pure #-}
+  {-# INLINE (<*>) #-}
+instance Profunctor TupDecodor where
+  dimap _ g = coerce . fmap g
+  _ #. p = coerce p
+  p .# _ = coerce p
+  {-# INLINE dimap #-}
+instance Choice TupDecodor where
+  left' = alternate . Left
+  right' = alternate . Right
+instance CocartesianMonoidal TupDecodor
+instance CocartesianChoice TupDecodor where
+  alternate = either (fmap Left . coerce) (fmap Right . coerce)
+instance DisjunctiveMonoid (TupDecodor a b) where
+  falseP = TupDecodor Nothing falseP
+  p >|< q = TupDecodor Nothing (tupDecodorParsor p >|< tupDecodorParsor q)
+instance Distributor TupDecodor where
+  manyP p = TupDecodor Nothing (manyP (tupDecodorParsor p))
+instance Alternative (TupDecodor a) where
+  empty = falseP
+  (<|>) = (>|<)
+  many = lmap repeat . manyP
+  some = lmap repeat . someP
+instance Alternator TupDecodor
+instance JsonTup JsonDecodor TupDecodor where
+  jsonElem p = TupDecodor
+    (Just $ FixedTup 1 $ \i arr ok err -> case arr of
+      Tokens.TkItem v -> runJsonDecodor p v ok
+        (\e -> err (prefixAt (Index i) e))
+      Tokens.TkArrayErr e -> err (syntaxError e)
+      Tokens.TkArrayEnd _ -> err
+        (JsonError [] ["at least " <> countElements (i + 1)]
+          Nothing JsonMissing []))
+    (jsonElem (parseViaDecodor p))
+  {-# INLINE jsonElem #-}
+
+instance Functor ObjShape where
+  fmap f (ObjShape n fs build) = ObjShape n fs $ \off seen arr err ok ->
+    build off seen arr err (\b -> ok $! f b)
+  {-# INLINE fmap #-}
+instance Applicative ObjShape where
+  pure b = ObjShape 0 mempty (\_ _ _ _ ok -> ok b)
+  ObjShape n0 f0 b0 <*> ObjShape n1 f1 b1 = ObjShape (n0 + n1) (f0 <> f1) $
+    \off seen arr err ok ->
+      b0 off seen arr err (\f ->
+        b1 (off + n0) seen arr err (\x -> ok $! f x))
+  liftA2 g (ObjShape n0 f0 b0) (ObjShape n1 f1 b1) =
+    ObjShape (n0 + n1) (f0 <> f1) $ \off seen arr err ok ->
+      b0 off seen arr err (\x ->
+        b1 (off + n0) seen arr err (\y -> ok $! g x y))
+  {-# INLINE pure #-}
+  {-# INLINE (<*>) #-}
+  {-# INLINE liftA2 #-}
+
+objField
+  :: Text
+  -> JsonDecodor c d
+  -> (forall r
+      . Int -> Word64 -> SmallArray Exts.Any
+     -> (JsonError -> r) -> (b -> r) -> r)
+  -> ObjParsor a b
+  -> ObjDecodor a b
+objField k p build = ObjDecodor (Just (ObjShape 1 field build))
+  where
+    field = DList.singleton
+      (Key.fromText k, Dec (\tk ok err ->
+        runJsonDecodor p tk (\b rest -> ok (unsafeCoerce b) rest) err))
+{-# INLINE objField #-}
+
+instance Functor (ObjDecodor a) where
+  fmap f (ObjDecodor shape p) = ObjDecodor (fmap f <$> shape) (fmap f p)
+  {-# INLINE fmap #-}
+instance Applicative (ObjDecodor a) where
+  pure b = ObjDecodor (Just (pure b)) (pure b)
+  ObjDecodor s0 p0 <*> ObjDecodor s1 p1 =
+    ObjDecodor (liftA2 (<*>) s0 s1) (p0 <*> p1)
+  liftA2 f (ObjDecodor s0 p0) (ObjDecodor s1 p1) =
+    ObjDecodor (liftA2 (liftA2 f) s0 s1) (liftA2 f p0 p1)
+  ObjDecodor s0 p0 *> ObjDecodor s1 p1 =
+    ObjDecodor (liftA2 (*>) s0 s1) (p0 *> p1)
+  ObjDecodor s0 p0 <* ObjDecodor s1 p1 =
+    ObjDecodor (liftA2 (<*) s0 s1) (p0 <* p1)
+  {-# INLINE pure #-}
+  {-# INLINE (<*>) #-}
+  {-# INLINE liftA2 #-}
+  {-# INLINE (*>) #-}
+  {-# INLINE (<*) #-}
+instance Profunctor ObjDecodor where
+  dimap _ g = fmap g . coerce
+  lmap _ = coerce
+  _ #. p = coerce p
+  p .# _ = coerce p
+  {-# INLINE dimap #-}
+  {-# INLINE lmap #-}
+  {-# INLINE (#.) #-}
+  {-# INLINE (.#) #-}
+instance Choice ObjDecodor where
+  left' = fmap Left . coerce
+  right' = fmap Right . coerce
+  {-# INLINE left' #-}
+  {-# INLINE right' #-}
+instance CocartesianMonoidal ObjDecodor
+instance CocartesianChoice ObjDecodor where
+  alternate = either (fmap Left . coerce) (fmap Right . coerce)
+  {-# INLINE alternate #-}
+instance DisjunctiveMonoid (ObjDecodor a b) where
+  falseP = ObjDecodor Nothing falseP
+  p >|< q = ObjDecodor Nothing (objDecodorParsor p >|< objDecodorParsor q)
+instance JsonObj JsonDecodor ObjDecodor where
+  jsonDict key p = ObjDecodor Nothing (jsonDict key (parseViaDecodor p))
+  k !: p = objField k p
+    (\off seen arr err ok ->
+      if testBit seen off
+        then ok (unsafeCoerce (indexSmallArray arr off))
+        else err (JsonError [] ["key " <> show k] Nothing JsonMissing []))
+    (k !: parseViaDecodor p)
+  k ?: p = objField k p
+    (\off seen arr _ ok ->
+      if testBit seen off
+        then ok (Just (unsafeCoerce (indexSmallArray arr off)))
+        else ok Nothing)
+    (k ?: parseViaDecodor p)
+  {-# INLINE (!:) #-}
+  {-# INLINE (?:) #-}
 
 -- Printing interpreters --
 
@@ -2685,6 +3303,7 @@ jsonRealFloat finite = dimap finiteness (either id id) (finite >+< nonFinite)
       | x > 0 = Right (Left ())
       | otherwise = Right (Right ())
     value = either (\_ -> 0/0) (either (\_ -> 1/0) (\_ -> negate 1/0))
+{-# INLINE jsonRealFloat #-}
 
 jsonRealFrac :: (Fractional a, Real a, JsonVal p) => p a a
 jsonRealFrac =
