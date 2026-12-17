@@ -63,7 +63,8 @@ data Search = Search
   , query :: Text
   }
   deriving stock (Show, Generic)
-  deriving anyclass (NFData, Json, ToJSON, FromJSON)
+  deriving anyclass (NFData, Json, FromJSON)
+instance ToJSON Search where toEncoding = genericToEncoding defaultOptions
 
 data Story = Story
   { from_user_id_str :: Text
@@ -92,12 +93,14 @@ instance FromJSON Story where parseJSON = genericParseJSON keyed
 
 newtype Metadata = Metadata {result_type :: Text}
   deriving stock (Show, Generic)
-  deriving anyclass (NFData, Json, ToJSON, FromJSON)
+  deriving anyclass (NFData, Json, FromJSON)
+instance ToJSON Metadata where toEncoding = genericToEncoding defaultOptions
 
 -- | A point, keyed literally @type_@ by Twitter.
 data Geo = Geo {type_ :: Text, coordinates :: (Double, Double)}
   deriving stock (Show, Generic)
-  deriving anyclass (NFData, Json, ToJSON, FromJSON)
+  deriving anyclass (NFData, Json, FromJSON)
+instance ToJSON Geo where toEncoding = genericToEncoding defaultOptions
 
 -- GitHub --
 
@@ -193,7 +196,9 @@ data PullRequest = PullRequest
   , patch_url :: Text
   }
   deriving stock (Show, Generic)
-  deriving anyclass (NFData, Json, ToJSON, FromJSON)
+  deriving anyclass (NFData, Json, FromJSON)
+instance ToJSON PullRequest where
+  toEncoding = genericToEncoding defaultOptions
 
 instance Json Issue where json = jsonGeneric keyed
 instance ToJSON Issue where
@@ -220,7 +225,8 @@ instance FromJSON Milestone where parseJSON = genericParseJSON keyed
 
 newtype Geometry = Geometry {geometry :: Polygon}
   deriving stock (Show, Generic)
-  deriving anyclass (NFData, Json, ToJSON, FromJSON)
+  deriving anyclass (NFData, Json, FromJSON)
+instance ToJSON Geometry where toEncoding = genericToEncoding defaultOptions
 
 data Polygon = Polygon {type_ :: Text, coordinates :: [[[Double]]]}
   deriving stock (Show, Generic)
@@ -258,7 +264,8 @@ data Person = Person
   , favoriteFruit :: Text
   }
   deriving stock (Show, Generic)
-  deriving anyclass (NFData, Json, ToJSON, FromJSON)
+  deriving anyclass (NFData, Json, FromJSON)
+instance ToJSON Person where toEncoding = genericToEncoding defaultOptions
 
 data Friend = Friend {id_ :: Int, name :: Text}
   deriving stock (Show, Generic)

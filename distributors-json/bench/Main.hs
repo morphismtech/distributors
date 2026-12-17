@@ -25,7 +25,6 @@ import Data.ByteString.Lazy (ByteString)
 import Data.HashMap.Strict (HashMap)
 import Data.HashMap.Strict qualified as HashMap
 import Data.Int (Int8)
-import Data.Maybe (isNothing)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
@@ -218,6 +217,7 @@ value = tree (6 :: Int)
 {- | Compare @aeson@ & `Json` on a dataset,
 checking first that they agree on it.
 -}
+{-# INLINE dataset #-}
 dataset
   :: (Json a, ToJSON a, FromJSON a, NFData a) => String -> a -> Benchmark
 dataset label a = env agreed $ \ ~(bytes, val) ->
@@ -241,22 +241,30 @@ dataset label a = env agreed $ \ ~(bytes, val) ->
     ]
   where
     agreed
-      | jsonPrint a /= toJSON a = disagree "jsonPrint"
-      | decode (encodingToLazyByteString (jsonEncode a)) /= Just (toJSON a) =
+      | jsonPrint a /= val = disagree "jsonPrint"
+      | decode (encodingToLazyByteString (jsonEncode a)) /= Just val =
           disagree "jsonEncode"
-      | isNothing (decodeJson a (encode a)) = disagree "jsonDecode"
-      | otherwise = pure (encode a, toJSON a)
+      | fmap toJSON (fromValueJson a val) /= Just val = disagree "jsonParse"
+      | fmap toJSON (decodeJson a bytes) /= Just val = disagree "jsonDecode"
+      | otherwise = pure (bytes, val)
+      where
+        bytes = encode a
+        val = toJSON a
     disagree run = fail (label <> ": " <> run <> " disagrees with aeson")
 
+{-# INLINE fromValueAeson #-}
 fromValueAeson :: FromJSON a => a -> Value -> Maybe a
 fromValueAeson _ = either (const Nothing) Just . parseEither parseJSON
 
+{-# INLINE fromValueJson #-}
 fromValueJson :: Json a => a -> Value -> Maybe a
 fromValueJson _ = either (const Nothing) Just . jsonParse
 
+{-# INLINE decodeAeson #-}
 decodeAeson :: FromJSON a => a -> ByteString -> Maybe a
 decodeAeson _ = decode
 
+{-# INLINE decodeJson #-}
 decodeJson :: Json a => a -> ByteString -> Maybe a
 decodeJson _ = either (const Nothing) Just . jsonDecode
 
@@ -295,17 +303,18 @@ main = defaultMain
   , dataset "geometry" Doc.geoJson
   , dataset "people" Doc.people
   , bgroup "typescript"
-    [ bench "records" (nf (\() -> tsTypes (type '[Person])) ())
-    , bench "sums" (nf (\() -> tsTypes [Shape]) ())
-    , bench "rose" (nf (\() -> tsTypes (type '[Rose])) ())
-    , bench "value" (nf (\() -> tsTypes [Value]) ())
-    , bench "twice12" (nf (\() -> tsTypes [Twice12]) ())
+    [ bench "records" (nf (tsTypes (type '[Person])) ())
+    , bench "sums" (nf (tsTypes [Shape]) ())
+    , bench "rose" (nf (tsTypes (type '[Rose])) ())
+    , bench "value" (nf (tsTypes [Value]) ())
+    , bench "twice12" (nf (tsTypes [Twice12]) ())
     ]
   ]
 
 -- | The TypeScript declarations of types, as text.
-tsTypes :: forall (as :: [Type]) -> All Json as => Text.Text
-tsTypes as = Text.pack (tsSource (jsonTsDeclarations as))
+{-# NOINLINE tsTypes #-}
+tsTypes :: forall (as :: [Type]) -> All Json as => () -> Text.Text
+tsTypes as () = Text.pack (tsSource (jsonTsDeclarations as))
 
 -- | Print declarations as tokens, & tokens as characters, by Parsector.
 tsSource :: [TsDeclaration] -> String
