@@ -134,6 +134,7 @@ import Control.Lens
 import Control.Lens.Grammar
 import Control.Lens.Comonocle (AComonocle, withComonocle)
 import Control.Monad
+import Control.Monad.ST (runST)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Reader (ReaderT, ask, local, runReaderT)
 import Control.Monad.Trans.State.Strict
@@ -177,18 +178,23 @@ import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.Kind
 import Data.Type.Bool (type (&&))
+import Data.Type.Coercion (coerceWith)
 import Data.List
   (find, findIndices, intercalate, isPrefixOf, nub, sortOn, stripPrefix)
 import Data.List.NonEmpty (NonEmpty, nonEmpty)
 import Data.Map (Map)
 import Data.Map qualified as Map
+import Data.Map.Internal qualified as MapInternal
 import Data.Maybe
 import Data.Monoid (Ap (..))
 import Data.Monoid qualified as Monoid
 import Data.Ord (Down (..))
 import Data.Primitive.Array (Array, arrayFromList, indexArray)
 import Data.Primitive.PrimArray (PrimArray)
-import Data.Primitive.SmallArray (SmallArray)
+import Data.Primitive.SmallArray
+  ( SmallArray, indexSmallArray, newSmallArray, unsafeFreezeSmallArray
+  , writeSmallArray
+  )
 import Data.Primitive.Types (Prim)
 import Data.Profunctor
 import Data.Profunctor.Unsafe ((#.), (.#))
@@ -321,6 +327,7 @@ class Json a where
 -- | `Data.Aeson.parseJSON`
 jsonParse :: Json a => Value -> Either JsonError a
 jsonParse = runJsonParsor json
+{-# INLINE jsonParse #-}
 
 {- | `Data.Aeson.eitherDecode`, which reads the JSON text by @aeson@,
 failing by its message for text which isn't JSON.
@@ -329,10 +336,12 @@ jsonDecode :: Json a => LByteString.ByteString -> Either JsonError a
 jsonDecode bytes = case Aeson.eitherDecode bytes of
   Left syntax -> Left (JsonError [] [] (Just (Left syntax)) JsonMismatch [])
   Right v -> jsonParse v
+{-# INLINE jsonDecode #-}
 
 -- | `Data.Aeson.toJSON`
 jsonPrint :: Json a => a -> Value
 jsonPrint = either (\_ -> Null) id . jsonErrorPrint
+{-# INLINE jsonPrint #-}
 
 {- | `jsonPrint`, failing where the grammar doesn't print a value,
 like a key which repeats.
@@ -342,6 +351,7 @@ Right (Number 1.0)
 -}
 jsonErrorPrint :: Json a => a -> Either JsonError Value
 jsonErrorPrint = runJsonPrintor json
+{-# INLINE jsonErrorPrint #-}
 
 -- | `Data.Aeson.toEncoding`
 jsonEncode :: Json a => a -> Encoding
@@ -737,6 +747,7 @@ countElements n = show n <> if n == 1 then " element" else " elements"
 
 jsonAt :: JSONPathElement -> Either JsonError a -> Either JsonError a
 jsonAt el = onFailure (\err -> err {jsonErrorPath = el : jsonErrorPath err})
+{-# INLINE jsonAt #-}
 
 -- | Map a failure, sharing a success.
 onFailure
@@ -744,6 +755,7 @@ onFailure
 onFailure f = \case
   Left err -> Left (f err)
   success -> success
+{-# INLINE onFailure #-}
 
 
 -- | Map a success strictly, sharing a failure.
@@ -751,6 +763,7 @@ onSuccess :: (a -> b) -> Either JsonError a -> Either JsonError b
 onSuccess f = \case
   Left err -> Left err
   Right a -> Right $! f a
+{-# INLINE onSuccess #-}
 
 {- | A `rule` labels its failures as a whole,
 like @(\<?\>)@ for parser combinators, and encloses its other failures.
@@ -810,6 +823,7 @@ data Dispatch b = Dispatch
 
 jsonParsor :: (Value -> Either JsonError b) -> JsonParsor a b
 jsonParsor parse = JsonParsor Nothing parse Nothing Nothing
+{-# INLINE jsonParsor #-}
 
 -- | A primitive t'JsonParsor', matching its values.
 primitiveParsor
@@ -817,11 +831,30 @@ primitiveParsor
 primitiveParsor expected match = JsonParsor Nothing parse (Just array) Nothing
   where
     parse v = maybe (jsonMismatch expected v) Right (match v)
-    array arr
-      | Vector.all (isJust . match) arr =
-          Just (Data.Maybe.mapMaybe match (Vector.toList arr))
-      | otherwise = Nothing
+    array arr = go (Vector.length arr - 1) []
+      where
+        go i acc
+          | i < 0 = Just acc
+          | Just b <- match (Vector.unsafeIndex arr i) = go (i - 1) (b : acc)
+          | otherwise = Nothing
 {-# INLINE primitiveParsor #-}
+
+-- | A bounded integral t'JsonParsor', matching integers in one pass.
+boundedIntParsor :: (Integral a, Bounded a) => JsonParsor a a
+boundedIntParsor = JsonParsor Nothing parse (Just array) Nothing
+  where
+    parse = \case
+      v@(Number n) ->
+        maybe (jsonUnexpected (Just v)) Right (toBoundedInteger n)
+      v -> jsonMismatch "number" v
+    array arr = go (Vector.length arr - 1) []
+      where
+        go i acc
+          | i < 0 = Just acc
+          | Number n <- Vector.unsafeIndex arr i
+          , Just b <- toBoundedInteger n = go (i - 1) (b : acc)
+          | otherwise = Nothing
+{-# INLINE boundedIntParsor #-}
 
 -- | Transform a parser and its dispatch table alike.
 mapParsing
@@ -835,6 +868,7 @@ mapParsing f parsor = JsonParsor
   }
   where
     retable dispatch = dispatch {dispatchTable = f <$> dispatchTable dispatch}
+{-# INLINE mapParsing #-}
 
 dispatching :: Dispatch b -> Value -> Either JsonError b
 dispatching (Dispatch Nothing table) = \case
@@ -878,19 +912,27 @@ data ObjParsor a b = ObjParsor
   { objParsorShapes :: [[Key]]
   , objParsorTags :: [(Key, Set Text)]
   , objParsorRequired :: Bool
-  , runObjParsor :: HashSet Key -> Object -> Either JsonError b
+  , runObjParsor
+      :: forall r
+       . HashSet Key -> Object -> (JsonError -> r) -> (b -> r) -> r
   }
 
 instance Functor (JsonParsor a) where
   fmap f p = (mapParsing (fmap (onSuccess f)) p)
     {jsonParsorArray = fmap (fmap (map f) .) (jsonParsorArray p)}
+  {-# INLINE fmap #-}
 instance Witherable.Filterable (JsonParsor a) where
   mapMaybe = dimapMaybe Just
 instance Filtrator JsonParsor
 instance Profunctor JsonParsor where
   dimap _ g = fmap g . coerce
+  lmap _ = coerce
   _ #. p = coerce p
   p .# _ = coerce p
+  {-# INLINE dimap #-}
+  {-# INLINE lmap #-}
+  {-# INLINE (#.) #-}
+  {-# INLINE (.#) #-}
 instance Choice JsonParsor where
   left' = mapParsing (fmap (fmap Left))
   right' = mapParsing (fmap (fmap Right))
@@ -929,6 +971,7 @@ instance BackusNaurForm (JsonParsor a b) where
   rule name p = (mapParsing (onFailure (jsonRelabel (unqualified name)) .) p)
     {jsonParsorArray = jsonParsorArray p, jsonParsorText = jsonParsorText p}
   ruleRec name f = fix (rule name . f)
+  {-# INLINE rule #-}
 instance (x ~ (), y ~ ()) => IsString (JsonParsor x y) where
   fromString s = JsonParsor
     (Just (Dispatch Nothing (Map.singleton literal parse))) parse Nothing
@@ -942,6 +985,7 @@ instance JsonStr JsonParsor where
   jsonText = (primitiveParsor "string" $ \case
     String t -> Just t
     _ -> Nothing) {jsonParsorText = Just id}
+  {-# INLINE jsonText #-}
   -- | TsLiteral alternatives, dispatched by their string.
   jsonEnumWith indexOf table = orP
     [ dimap indexOf (const a) (only i >? fromString (Text.unpack literal))
@@ -951,6 +995,7 @@ instance JsonVal JsonParsor where
   jsonNull = jsonParsor $ \case
     Null -> Right ()
     v -> jsonMismatch "null" v
+  {-# INLINE jsonNull #-}
   -- | As the default, but without trying @null@ before every value.
   jsonNullable p = jsonParsor $ \case
     Null -> Right Nothing
@@ -959,13 +1004,41 @@ instance JsonVal JsonParsor where
       Left err -> Left (jsonOrElse nullError err)
         where
           nullError = JsonError [] ["null"] (Just (Right v)) JsonMismatch []
+  {-# INLINE jsonNullable #-}
   jsonBool = primitiveParsor "boolean" $ \case
     Bool b -> Just b
     _ -> Nothing
+  {-# INLINE jsonBool #-}
   jsonNumber = primitiveParsor "number" $ \case
     Number n -> Just n
     _ -> Nothing
+  {-# INLINE jsonNumber #-}
+  jsonInt = boundedIntParsor
+  {-# INLINE jsonInt #-}
+  jsonInt8 = boundedIntParsor
+  {-# INLINE jsonInt8 #-}
+  jsonInt16 = boundedIntParsor
+  {-# INLINE jsonInt16 #-}
+  jsonInt32 = boundedIntParsor
+  {-# INLINE jsonInt32 #-}
+  jsonInt64 = boundedIntParsor
+  {-# INLINE jsonInt64 #-}
+  jsonWord = boundedIntParsor
+  {-# INLINE jsonWord #-}
+  jsonWord8 = boundedIntParsor
+  {-# INLINE jsonWord8 #-}
+  jsonWord16 = boundedIntParsor
+  {-# INLINE jsonWord16 #-}
+  jsonWord32 = boundedIntParsor
+  {-# INLINE jsonWord32 #-}
+  jsonWord64 = boundedIntParsor
+  {-# INLINE jsonWord64 #-}
+  jsonDouble = primitiveParsor "number" $ \case
+    Number n -> Just (toRealFloat n)
+    _ -> Nothing
+  {-# INLINE jsonDouble #-}
   jsonValue = jsonParsor Right
+  {-# INLINE jsonValue #-}
   -- | As the default, but mapping text keys, rather than parsing them.
   jsonMap key p = case jsonParsorText key of
     Just keyOf -> jsonParsor $ \case
@@ -979,10 +1052,24 @@ instance JsonVal JsonParsor where
       v -> jsonMismatch "object" v
     Nothing -> dimap Map.toList Map.fromList (jsonObject (jsonDict key p))
   jsonArray p = jsonParsor $ \case
-    Array arr | Just parsed <- jsonParsorArray p >>= ($ arr) -> Right parsed
-    Array arr -> zipWithM
-      (\i v -> jsonAt (Index i) (runJsonParsor p v)) [0 ..] (Vector.toList arr)
+    Array arr
+      | Just array <- jsonParsorArray p
+      , Just parsed <- array arr -> Right parsed
+      | otherwise -> go (Vector.length arr - 1) []
+      where
+        parse = runJsonParsor p
+        go i acc
+          | i < 0 = Right acc
+          | otherwise = case parse (Vector.unsafeIndex arr i) of
+              Right b -> go (i - 1) (b : acc)
+              Left err -> firstError 0 i err
+        firstError j limit fallback
+          | j >= limit = jsonAt (Index limit) (Left fallback)
+          | otherwise = case parse (Vector.unsafeIndex arr j) of
+              Left err -> jsonAt (Index j) (Left err)
+              Right _ -> firstError (j + 1) limit fallback
     v -> jsonMismatch "array" v
+  {-# INLINE jsonArray #-}
   jsonTuple tup = jsonParsor $ \case
     Array arr | Just (n, fixed) <- tupParsorFixed parsor ->
       fixed arr 0 >>= \b ->
@@ -1008,6 +1095,8 @@ instance JsonVal JsonParsor where
       parsor = tup @TupParsor
   jsonObject obj = objectParsor False obj
   jsonObjectStrict obj = objectParsor True obj
+  {-# INLINE jsonObject #-}
+  {-# INLINE jsonObjectStrict #-}
 
 {- | Parse an t'Object' by its properties, and, if it's rejecting,
 reject the first property which isn't named, as `jsonObjectStrict`'s
@@ -1021,14 +1110,13 @@ objectParsor rejecting obj = JsonParsor dispatch parse Nothing Nothing
       Object o -> case overlap of
         Just key ->
           jsonMissing ("another key " <> showKey key) (Just (Object o))
-        Nothing -> case runObjParsor obj named o of
-          Right _
-            | rejecting
-            , exactSize /= Just (KeyMap.size o)
-            , Just (k, v) <- find (not . (`HashSet.member` named) . fst)
-                (KeyMap.toList o) ->
-                jsonAt (Key k) (jsonUnexpected (Just v))
-          result -> result
+        Nothing -> runObjParsor obj named o Left $ \b ->
+          if rejecting && exactSize /= Just (KeyMap.size o)
+            then case find (not . (`HashSet.member` named) . fst)
+              (KeyMap.toList o) of
+                Just (k, v) -> jsonAt (Key k) (jsonUnexpected (Just v))
+                Nothing -> Right b
+            else Right b
       v -> jsonMismatch "object" v
     named = HashSet.fromList (concat (objParsorShapes obj))
     -- The size of an object having only the keys of its parsed shape,
@@ -1040,6 +1128,7 @@ objectParsor rejecting obj = JsonParsor dispatch parse Nothing Nothing
       (key, tags) : _ ->
         Just (Dispatch (Just key) (Map.fromSet (const parse) tags))
       [] -> Nothing
+{-# INLINE objectParsor #-}
 
 instance Functor (TupParsor a) where
   fmap f (TupParsor fixed general) = TupParsor
@@ -1097,51 +1186,92 @@ instance JsonTup JsonParsor TupParsor where
         Just v -> jsonAt (Index i) (runJsonParsor p v)
 
 instance Functor (ObjParsor a) where
-  fmap f (ObjParsor keys tags required p) =
-    ObjParsor keys tags required (\named o -> onSuccess f (p named o))
+  fmap f (ObjParsor keys tags required p) = ObjParsor keys tags required
+    (\named o err ok -> p named o err (\b -> ok $! f b))
+  {-# INLINE fmap #-}
 instance Applicative (ObjParsor a) where
-  pure b = ObjParsor [[]] [] True (\_ _ -> Right b)
+  pure b = ObjParsor [[]] [] True (\_ _ _ ok -> ok b)
   ObjParsor keys0 tags0 required0 p0 <*> ObjParsor keys1 tags1 required1 p1 =
     ObjParsor (liftA2 (<>) keys0 keys1) (tags0 <> tags1)
-      (required0 && required1) $ \named o ->
-      case p0 named o of
-        Left err -> Left err
-        Right f -> onSuccess f (p1 named o)
+      (required0 && required1) $ \named o err ok ->
+      p0 named o err (\f -> p1 named o err (\x -> ok $! f x))
+  liftA2 f
+    (ObjParsor keys0 tags0 required0 p0)
+    (ObjParsor keys1 tags1 required1 p1) =
+    ObjParsor (liftA2 (<>) keys0 keys1) (tags0 <> tags1)
+      (required0 && required1) $ \named o err ok ->
+      p0 named o err (\x -> p1 named o err (\y -> ok $! f x y))
+  ObjParsor keys0 tags0 required0 p0 *> ObjParsor keys1 tags1 required1 p1 =
+    ObjParsor (liftA2 (<>) keys0 keys1) (tags0 <> tags1)
+      (required0 && required1) $ \named o err ok ->
+      p0 named o err (\_ -> p1 named o err ok)
+  ObjParsor keys0 tags0 required0 p0 <* ObjParsor keys1 tags1 required1 p1 =
+    ObjParsor (liftA2 (<>) keys0 keys1) (tags0 <> tags1)
+      (required0 && required1) $ \named o err ok ->
+      p0 named o err (\x -> p1 named o err (\_ -> ok x))
+  {-# INLINE pure #-}
+  {-# INLINE (<*>) #-}
+  {-# INLINE liftA2 #-}
+  {-# INLINE (*>) #-}
+  {-# INLINE (<*) #-}
 instance Profunctor ObjParsor where
-  dimap _ g (ObjParsor keys tags required p) =
-    ObjParsor keys tags required (\named o -> onSuccess g (p named o))
+  dimap _ g (ObjParsor keys tags required p) = ObjParsor keys tags required
+    (\named o err ok -> p named o err (\b -> ok $! g b))
+  lmap _ = coerce
   _ #. p = coerce p
   p .# _ = coerce p
+  {-# INLINE dimap #-}
+  {-# INLINE lmap #-}
+  {-# INLINE (#.) #-}
+  {-# INLINE (.#) #-}
 instance Choice ObjParsor where
   left' = fmap Left . coerce
   right' = fmap Right . coerce
+  {-# INLINE left' #-}
+  {-# INLINE right' #-}
 instance CocartesianMonoidal ObjParsor
 instance CocartesianChoice ObjParsor where
   alternate = either (fmap Left . coerce) (fmap Right . coerce)
+  {-# INLINE alternate #-}
 instance DisjunctiveMonoid (ObjParsor a b) where
-  falseP = ObjParsor [] [] True (\_ o -> jsonUnexpected (Just (Object o)))
+  falseP = ObjParsor [] [] True
+    (\_ o err _ -> err (JsonError [] [] (Just (Right (Object o)))
+      JsonMismatch []))
   p >|< q = ObjParsor (objParsorShapes p <> objParsorShapes q) []
     (objParsorRequired p && objParsorRequired q) $
-    \named o -> case runObjParsor p named o of
-      Left err -> onFailure (jsonOrElse err) (runObjParsor q named o)
-      success -> success
+    \named o err ok -> runObjParsor p named o
+      (\e1 -> runObjParsor q named o (\e2 -> err (jsonOrElse e1 e2)) ok)
+      ok
 instance JsonObj JsonParsor ObjParsor where
-  jsonDict key p = ObjParsor [[]] [] False $ \named o ->
-    for [kv | kv@(k, _) <- KeyMap.toList o, not (HashSet.member k named)] $
-      \(k, v) -> jsonAt (Key k) $
-        (,) <$> runJsonParsor key (String (Key.toText k)) <*> runJsonParsor p v
-  k !: p = ObjParsor [[key]] tags True $ \_ o -> case KeyMap.lookup key o of
-    Nothing -> jsonMissing ("key " <> show k) (Just (Object o))
-    Just v -> jsonAt (Key key) (runJsonParsor p v)
+  jsonDict key p = ObjParsor [[]] [] False $ \named o err ok ->
+    case for [kv | kv@(k, _) <- KeyMap.toList o, not (HashSet.member k named)]
+      (\(k, v) -> jsonAt (Key k) $
+        (,) <$> runJsonParsor key (String (Key.toText k))
+            <*> runJsonParsor p v) of
+      Left e -> err e
+      Right kvs -> ok kvs
+  k !: p = ObjParsor [[key]] tags True $ \_ o err ok ->
+    case KeyMap.lookup key o of
+      Nothing -> err (JsonError [] ["key " <> show k]
+        (Just (Right (Object o))) JsonMissing [])
+      Just v -> case runJsonParsor p v of
+        Left e -> err (e {jsonErrorPath = Key key : jsonErrorPath e})
+        Right b -> ok b
     where
       key = Key.fromText k
       tags = case jsonParsorDispatch p of
         Just (Dispatch Nothing table) -> [(key, Map.keysSet table)]
         _ -> []
-  k ?: p = ObjParsor [[key]] [] False $ \_ o ->
-    traverse (jsonAt (Key key) . runJsonParsor p) (KeyMap.lookup key o)
+  k ?: p = ObjParsor [[key]] [] False $ \_ o err ok ->
+    case KeyMap.lookup key o of
+      Nothing -> ok Nothing
+      Just v -> case runJsonParsor p v of
+        Left e -> err (e {jsonErrorPath = Key key : jsonErrorPath e})
+        Right b -> ok (Just b)
     where
       key = Key.fromText k
+  {-# INLINE (!:) #-}
+  {-# INLINE (?:) #-}
 
 duplicateKey :: [Key] -> Maybe Key
 duplicateKey keys
@@ -1257,6 +1387,10 @@ class AesonStr val => AesonVal val where
   aesonProp :: AesonKey val -> val -> AesonProps val -> AesonProps val
   aesonPropsEmpty :: AesonProps val
   aesonProps :: AesonProps val -> val
+  -- | Compile a single-shape property renderer once, when that's faster.
+  aesonStaticProps
+    :: [Key] -> (a -> AesonProps val -> AesonProps val) -> Maybe (a -> val)
+  aesonStaticProps _ _ = Nothing
   -- | An object of a single property.
   aesonTag :: AesonKey val -> val -> val
   -- | The elements of an array, as they're rendered.
@@ -1267,6 +1401,66 @@ class AesonStr val => AesonVal val where
 
 -- | Elements of an `Encoding` array, separated by commas.
 data EncodingElems = NoEncodingElems | EncodingElems Encoding
+
+-- | Properties of an `Encoding` map, separated by commas.
+data EncodingProps = NoEncodingProps | EncodingProps !Encoding
+
+-- | Properties of an `Encoding` object, threaded with whether a prior property
+-- was emitted, keeping `aesonProp` at arity 3 so GHC inlines it.
+newtype EncodingBuilder = EncodingBuilder (Bool -> Encoding)
+
+-- | Properties of a `Value` object, strictly linked without pair boxing.
+data ValueProps = NoValueProps | ValueProp !Key !Value !ValueProps
+
+keyMapFromProps :: ValueProps -> KeyMap Value
+keyMapFromProps = KeyMap.fromList . toPairs
+  where
+    toPairs NoValueProps = []
+    toPairs (ValueProp k v rest) = (k, v) : toPairs rest
+
+-- | Collect a fixed number of `ValueProps` values into an array in one pass.
+fillValueArray :: Int -> ValueProps -> Maybe (SmallArray Value)
+fillValueArray len props0 = runST $ do
+  marr <- newSmallArray len Null
+  let
+    go i NoValueProps
+      | i == len = Just <$> unsafeFreezeSmallArray marr
+      | otherwise = pure Nothing
+    go i (ValueProp _ v rest)
+      | i < len = writeSmallArray marr i v >> (go $! i + 1) rest
+      | otherwise = pure Nothing
+  go 0 props0
+
+-- | Populate a pre-balanced `Map` skeleton from a `SmallArray` of values.
+fillValueMap
+  :: SmallArray Value -> MapInternal.Map Key Int -> MapInternal.Map Key Value
+fillValueMap arr = go
+  where
+    go MapInternal.Tip = MapInternal.Tip
+    go (MapInternal.Bin sz k idx l r) =
+      let v = indexSmallArray arr idx
+      in v `seq` MapInternal.Bin sz k v (go l) (go r)
+
+-- | A pre-encoded object key, as @{"k":@ when first or @,"k":@ after another.
+data EncodedKey = EncodedKey !Encoding !Encoding
+
+encodeKey :: Key -> EncodedKey
+encodeKey k = EncodedKey (bake '{') (bake ',')
+  where
+    quoted = LByteString.toStrict
+      (Encoding.encodingToLazyByteString (Encoding.text (Key.toText k)))
+    bake prefix = Encoding.unsafeToEncoding $ Builder.byteString $
+      LByteString.toStrict $ Builder.toLazyByteString $
+        Builder.char7 prefix <> Builder.byteString quoted <> Builder.char7 ':'
+
+openBrace :: Encoding
+openBrace = Encoding.unsafeToEncoding (Builder.char7 '{')
+
+closeBrace :: Encoding
+closeBrace = Encoding.unsafeToEncoding (Builder.char7 '}')
+
+colon :: Encoding
+colon = Encoding.unsafeToEncoding (Builder.char7 ':')
 
 instance AesonVal Value where
   aesonNull = Null
@@ -1293,11 +1487,21 @@ instance AesonVal Value where
         printed `seq` (runKeyPrintor key a, printed) : rest
   aesonValue = id
   type AesonKey Value = Key
-  type AesonProps Value = [(Key, Value)]
+  type AesonProps Value = ValueProps
   aesonKey = id
-  aesonProp key value rest = (key, value) : rest
-  aesonPropsEmpty = []
-  aesonProps = Object . KeyMap.fromList
+  aesonProp = ValueProp
+  aesonPropsEmpty = NoValueProps
+  aesonProps = Object . keyMapFromProps
+  aesonStaticProps ks render = case KeyMap.coercionToMap of
+    Just co | len >= 2 -> Just $ \a ->
+      let props = render a NoValueProps
+      in case fillValueArray len props of
+        Just arr -> Object (coerceWith co (fillValueMap arr template))
+        Nothing -> Object (keyMapFromProps props)
+    _ -> Nothing
+    where
+      len = length ks
+      template = Map.fromList (zip ks [0 ..])
   aesonTag key value = Object (KeyMap.singleton key value)
   type AesonElems Value = [Value]
   aesonElem = (:)
@@ -1338,6 +1542,7 @@ instance AesonVal Value where
   {-# INLINE aesonProp #-}
   {-# INLINE aesonPropsEmpty #-}
   {-# INLINE aesonProps #-}
+  {-# INLINE aesonTag #-}
 
 -- | Keys are rendered once, as their quoted strings, & properties as a series.
 instance AesonVal Encoding where
@@ -1351,20 +1556,37 @@ instance AesonVal Encoding where
     EncodingInternal.>< a EncodingInternal.>< EncodingInternal.comma
     EncodingInternal.>< b EncodingInternal.>< EncodingInternal.closeBracket
   aesonObject = Encoding.pairs . foldMap (uncurry Encoding.pair)
-  aesonMap key fold render = Encoding.pairs . fold property mempty
+  aesonMap key fold render m = case fold property NoEncodingProps m of
+    NoEncodingProps -> Encoding.emptyObject_
+    EncodingProps body ->
+      openBrace EncodingInternal.>< body EncodingInternal.>< closeBrace
     where
       property a c rest =
-        let encodedKey = runKeyPrintor key a; printed = render c
-        in encodedKey `seq` printed `seq`
-          Encoding.pair' encodedKey printed <> rest
+        let encoded = retagEncoding (runKeyPrintor key a); printed = render c
+        in encoded `seq` printed `seq` case rest of
+          NoEncodingProps -> EncodingProps
+            (encoded EncodingInternal.>< colon EncodingInternal.>< printed)
+          EncodingProps tailProps -> EncodingProps
+            (encoded EncodingInternal.>< colon EncodingInternal.>< printed
+              EncodingInternal.>< EncodingInternal.comma
+              EncodingInternal.>< tailProps)
   aesonValue = Encoding.value
-  type AesonKey Encoding = Encoding.Encoding' Key
-  type AesonProps Encoding = Encoding.Series
-  aesonKey = aesonLiteral . Key.toText
-  aesonProp key value rest = Encoding.pair' key value <> rest
-  aesonPropsEmpty = mempty
-  aesonProps = Encoding.pairs
-  aesonTag key value = Encoding.pairs (Encoding.pair' key value)
+  type AesonKey Encoding = EncodedKey
+  type AesonProps Encoding = EncodingBuilder
+  aesonKey = encodeKey
+  aesonProp (EncodedKey first next) value (EncodingBuilder rest) =
+    EncodingBuilder $ \hasPrev ->
+      (if hasPrev then next else first)
+        EncodingInternal.>< value
+        EncodingInternal.>< rest True
+  aesonPropsEmpty = EncodingBuilder $ \case
+    True -> closeBrace
+    False -> Encoding.emptyObject_
+  aesonProps (EncodingBuilder props) = props False
+  aesonStaticProps _ _ = Nothing
+  {-# INLINE aesonStaticProps #-}
+  aesonTag (EncodedKey first _) value =
+    first EncodingInternal.>< value EncodingInternal.>< closeBrace
   type AesonElems Encoding = EncodingElems
   aesonElem value = \case
     NoEncodingElems -> EncodingElems value
@@ -1394,6 +1616,7 @@ instance AesonVal Encoding where
   {-# INLINE aesonProp #-}
   {-# INLINE aesonPropsEmpty #-}
   {-# INLINE aesonProps #-}
+  {-# INLINE aesonTag #-}
 
 {- | t'JsonPrintor' `printorTry`s to print a value, or else `printorCheck`s it
 to locate the failure. A `printorTotal` printor prints every value,
@@ -1672,9 +1895,16 @@ instance AesonVal val => JsonVal (JsonPrintor val) where
       | otherwise -> JsonPrintor
         (\rules -> objPrintorTotal printor rules)
         (fmap (aesonObject . toList) . objPrintorTry printor)
-        (\a -> aesonProps (objPrintorRender printor a (aesonPropsEmpty @val)))
+        renderObject
         (fmap aesonObject . objPrintorCheck printor)
         Nothing
+        where
+          renderObject = fromMaybe
+            (\a -> aesonProps
+              (objPrintorRender printor a (aesonPropsEmpty @val)))
+            (case objPrintorShapes printor of
+              [ks] -> aesonStaticProps ks (objPrintorRender printor)
+              _ -> Nothing)
     where
       printor = obj @(ObjPrintor val)
   -- | The properties which a strict object rejects are never printed.
@@ -1849,9 +2079,11 @@ instance Profunctor (ObjPrintor val) where
     ObjPrintor keys rest total
       (attempt . f) (\a props -> let b = f a in b `seq` render b props)
       (check . f)
+  lmap f = dimap f id
   _ #. p = coerce p
   p .# _ = coerce p
   {-# INLINE dimap #-}
+  {-# INLINE lmap #-}
   {-# INLINE (#.) #-}
   {-# INLINE (.#) #-}
 instance AesonVal val => Choice (ObjPrintor val) where
@@ -1914,6 +2146,9 @@ prependProps props rest =
   foldr (\(key, value) -> aesonProp (aesonKey @val key) value) rest props
 
 instance AesonVal val => JsonObj (JsonPrintor val) (ObjPrintor val) where
+  {-# SPECIALISE instance JsonObj (JsonPrintor Value) (ObjPrintor Value) #-}
+  {-# SPECIALISE instance
+    JsonObj (JsonPrintor Encoding) (ObjPrintor Encoding) #-}
   jsonDict key p = ObjPrintor [[]] True
     (\rules -> printorTotal p rules)
     (fmap DList.fromList . traverse (\(a, c) -> (keyOf a,) <$> printorTry p c))
@@ -2688,15 +2923,19 @@ instance Json a => Json [a] where
   jsonKey = jsonKeyList @a
 instance Json a => Json (Maybe a) where
   json = jsonNullable json
+  {-# INLINE json #-}
   jsonOmitField = Just _Nothing
 instance (Json a, Json b) => Json (Either a b) where
   json = jsonTag "Left" json >+< jsonTag "Right" json
+  {-# INLINE json #-}
 instance Json Double where
   json = jsonTyped (jsonRealFloat jsonDouble)
+  {-# INLINE json #-}
   jsonKey = Just jsonRealFloatKey
 instance Json Float where
   json = jsonTyped $
     jsonRealFloat (iso fromFloatDigits toRealFloat >~ jsonNumber)
+  {-# INLINE json #-}
   jsonKey = Just jsonRealFloatKey
 instance (Integral a, Json a) => Json (Ratio a) where
   json = prism'
@@ -2712,36 +2951,47 @@ instance Json Int where
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Int8 where
   json = jsonTyped jsonInt8
+  {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Int16 where
   json = jsonTyped jsonInt16
+  {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Int32 where
   json = jsonTyped jsonInt32
+  {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Int64 where
   json = jsonTyped jsonInt64
+  {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Word where
   json = jsonTyped jsonWord
+  {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Word8 where
   json = jsonTyped jsonWord8
+  {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Word16 where
   json = jsonTyped jsonWord16
+  {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Word32 where
   json = jsonTyped jsonWord32
+  {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Word64 where
   json = jsonTyped jsonWord64
+  {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Integer where
   json = jsonTyped jsonInteger
+  {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _Integer)
 instance Json Natural where
   json = jsonTyped jsonNatural
+  {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _Natural)
 instance Json CTime where json = coerced >~ json @Int64
 
