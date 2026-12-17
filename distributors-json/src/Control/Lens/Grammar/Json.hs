@@ -805,8 +805,6 @@ rather than tried in turn.
 data JsonParsor a b = JsonParsor
   { jsonParsorDispatch :: Maybe (Dispatch b)
   , runJsonParsor :: Value -> Either JsonError b
-  -- | A primitive parses an array of its values at once, when they all match.
-  , jsonParsorArray :: Maybe (Vector Value -> Maybe [b])
   {- | A string's text, when it parses every string by a function of its text
   which keeps its order, so that a map's keys parse by mapping them.
   -}
@@ -822,38 +820,20 @@ data Dispatch b = Dispatch
   }
 
 jsonParsor :: (Value -> Either JsonError b) -> JsonParsor a b
-jsonParsor parse = JsonParsor Nothing parse Nothing Nothing
+jsonParsor parse = JsonParsor Nothing parse Nothing
 {-# INLINE jsonParsor #-}
 
 -- | A primitive t'JsonParsor', matching its values.
-primitiveParsor
-  :: String -> (Value -> Maybe b) -> JsonParsor a b
-primitiveParsor expected match = JsonParsor Nothing parse (Just array) Nothing
-  where
-    parse v = maybe (jsonMismatch expected v) Right (match v)
-    array arr = go (Vector.length arr - 1) []
-      where
-        go i acc
-          | i < 0 = Just acc
-          | Just b <- match (Vector.unsafeIndex arr i) = go (i - 1) (b : acc)
-          | otherwise = Nothing
+primitiveParsor :: String -> (Value -> Maybe b) -> JsonParsor a b
+primitiveParsor expected match = jsonParsor $ \v ->
+  maybe (jsonMismatch expected v) Right (match v)
 {-# INLINE primitiveParsor #-}
 
--- | A bounded integral t'JsonParsor', matching integers in one pass.
+-- | A bounded integral t'JsonParsor'.
 boundedIntParsor :: (Integral a, Bounded a) => JsonParsor a a
-boundedIntParsor = JsonParsor Nothing parse (Just array) Nothing
-  where
-    parse = \case
-      v@(Number n) ->
-        maybe (jsonUnexpected (Just v)) Right (toBoundedInteger n)
-      v -> jsonMismatch "number" v
-    array arr = go (Vector.length arr - 1) []
-      where
-        go i acc
-          | i < 0 = Just acc
-          | Number n <- Vector.unsafeIndex arr i
-          , Just b <- toBoundedInteger n = go (i - 1) (b : acc)
-          | otherwise = Nothing
+boundedIntParsor = jsonParsor $ \case
+  v@(Number n) -> maybe (jsonUnexpected (Just v)) Right (toBoundedInteger n)
+  v -> jsonMismatch "number" v
 {-# INLINE boundedIntParsor #-}
 
 -- | Transform a parser and its dispatch table alike.
@@ -863,7 +843,6 @@ mapParsing
 mapParsing f parsor = JsonParsor
   { jsonParsorDispatch = retable <$> jsonParsorDispatch parsor
   , runJsonParsor = f (runJsonParsor parsor)
-  , jsonParsorArray = Nothing
   , jsonParsorText = Nothing
   }
   where
@@ -918,8 +897,7 @@ data ObjParsor a b = ObjParsor
   }
 
 instance Functor (JsonParsor a) where
-  fmap f p = (mapParsing (fmap (onSuccess f)) p)
-    {jsonParsorArray = fmap (fmap (map f) .) (jsonParsorArray p)}
+  fmap f = mapParsing (fmap (onSuccess f))
   {-# INLINE fmap #-}
 instance Witherable.Filterable (JsonParsor a) where
   mapMaybe = dimapMaybe Just
@@ -936,18 +914,11 @@ instance Profunctor JsonParsor where
 instance Choice JsonParsor where
   left' = mapParsing (fmap (fmap Left))
   right' = mapParsing (fmap (fmap Right))
--- | An array of values which all match parses at once.
 instance Cochoice JsonParsor where
-  unleft p = (mapParsing (\parse v ->
-    parse v >>= either pure (\_ -> jsonUnexpected (Just v))) p)
-    { jsonParsorArray = (traverse (either Just (const Nothing)) <=<)
-        <$> jsonParsorArray p
-    }
-  unright p = (mapParsing (\parse v ->
-    parse v >>= either (\_ -> jsonUnexpected (Just v)) pure) p)
-    { jsonParsorArray = (traverse (either (const Nothing) Just) <=<)
-        <$> jsonParsorArray p
-    }
+  unleft = mapParsing (\parse v ->
+    parse v >>= either pure (\_ -> jsonUnexpected (Just v)))
+  unright = mapParsing (\parse v ->
+    parse v >>= either (\_ -> jsonUnexpected (Just v)) pure)
 instance CocartesianMonoidal JsonParsor where
   zeroP = falseP
   p >+< q = (Left <$> coerce p) >|< (Right <$> coerce q)
@@ -961,21 +932,16 @@ instance DisjunctiveMonoid (JsonParsor a b) where
             dispatch = Dispatch (dispatchKey dispatch0) $ Map.unionWith orElse
               (dispatchTable dispatch0) (dispatchTable dispatch1)
           in
-            JsonParsor (Just dispatch) (dispatching dispatch) array Nothing
-    _ -> JsonParsor Nothing (orElse (runJsonParsor p) (runJsonParsor q))
-      array Nothing
-    where
-      -- An array which the first alternative parses, element by element.
-      array = jsonParsorArray p
+            JsonParsor (Just dispatch) (dispatching dispatch) Nothing
+    _ -> JsonParsor Nothing (orElse (runJsonParsor p) (runJsonParsor q)) Nothing
 instance BackusNaurForm (JsonParsor a b) where
   rule name p = (mapParsing (onFailure (jsonRelabel (unqualified name)) .) p)
-    {jsonParsorArray = jsonParsorArray p, jsonParsorText = jsonParsorText p}
+    {jsonParsorText = jsonParsorText p}
   ruleRec name f = fix (rule name . f)
   {-# INLINE rule #-}
 instance (x ~ (), y ~ ()) => IsString (JsonParsor x y) where
   fromString s = JsonParsor
     (Just (Dispatch Nothing (Map.singleton literal parse))) parse Nothing
-    Nothing
     where
       literal = Text.pack s
       parse = \case
@@ -1052,10 +1018,7 @@ instance JsonVal JsonParsor where
       v -> jsonMismatch "object" v
     Nothing -> dimap Map.toList Map.fromList (jsonObject (jsonDict key p))
   jsonArray p = jsonParsor $ \case
-    Array arr
-      | Just array <- jsonParsorArray p
-      , Just parsed <- array arr -> Right parsed
-      | otherwise -> go (Vector.length arr - 1) []
+    Array arr -> go (Vector.length arr - 1) []
       where
         parse = runJsonParsor p
         go i acc
@@ -1103,7 +1066,7 @@ reject the first property which isn't named, as `jsonObjectStrict`'s
 default would, but without parsing the rest of the properties.
 -}
 objectParsor :: Bool -> ObjParsor a b -> JsonParsor a b
-objectParsor rejecting obj = JsonParsor dispatch parse Nothing Nothing
+objectParsor rejecting obj = JsonParsor dispatch parse Nothing
   where
     overlap = foldr ((<|>) . duplicateKey) Nothing (objParsorShapes obj)
     parse = \case
@@ -1299,9 +1262,6 @@ class AesonStr val where
   -- | Render a string literal, which is rendered once.
   aesonLiteral :: Text -> val
   aesonLiteral = aesonText
-  -- | Render an array of a primitive at once, when that's faster.
-  aesonPrimitives :: (a -> val) -> Maybe ([a] -> val)
-  aesonPrimitives _ = Nothing
   -- | Render text, or else its @aeson@ string `Encoding.Encoding'`.
   aesonEncodedText :: (Text, Encoding.Encoding' Text) -> val
   aesonEncodedText = aesonText . fst
@@ -1321,9 +1281,6 @@ instance AesonStr (Encoding.Encoding' a) where
   aesonString = Encoding.string
   aesonLiteral = Encoding.unsafeToEncoding . Builder.byteString
     . LByteString.toStrict . Encoding.encodingToLazyByteString . Encoding.text
-  aesonPrimitives render =
-    Just (retagEncoding . Encoding.list (retagEncoding . render))
-  {-# INLINE aesonPrimitives #-}
   aesonEncodedText = retagEncoding . snd
   {-# INLINE aesonText #-}
   {-# INLINE aesonString #-}
@@ -1618,69 +1575,44 @@ instance AesonVal Encoding where
   {-# INLINE aesonProps #-}
   {-# INLINE aesonTag #-}
 
-{- | t'JsonPrintor' `printorTry`s to print a value, or else `printorCheck`s it
-to locate the failure. A `printorTotal` printor prints every value,
-so it `printorRender`s it without trying. Totality is determined
-through `rule`s, assuming those being determined are total.
-It's always taken lazily, as @\\rules -> printorTotal p rules@,
-so that building a recursive printor doesn't force itself.
-A primitive `printorRenderArray`s an array of its values at once.
+{- | t'JsonPrintor' `printorCheck`s a value to print it or locate a failure.
+A `printorTotal` printor prints every value, so it `printorRender`s it
+without checking. Totality is determined through `rule`s, assuming those
+being determined are total. It's always taken lazily, as
+@\\rules -> printorTotal p rules@, so that building a recursive printor
+doesn't force itself.
 -}
 data JsonPrintor val a b = JsonPrintor
   { printorTotal :: !(Set String -> Bool)
-  , printorTry :: !(a -> Maybe val)
   , printorRender :: !(a -> val)
   , printorCheck :: !(a -> Either JsonError val)
-  , printorRenderArray :: !(Maybe ([a] -> val))
   }
 
 runJsonPrintor :: JsonPrintor val a b -> a -> Either JsonError val
 runJsonPrintor p
   | printorTotal p Set.empty = Right . printorRender p
-  | otherwise = \a -> maybe (printorCheck p a) Right (printorTry p a)
+  | otherwise = printorCheck p
 {-# INLINE runJsonPrintor #-}
 
 -- | A total t'JsonPrintor'.
 printing :: (a -> val) -> JsonPrintor val a b
-printing render =
-  JsonPrintor (const True) (Just . render) render (Right . render) Nothing
+printing render = JsonPrintor (const True) render (Right . render)
 {-# INLINE printing #-}
 
--- | A total t'JsonPrintor' of a primitive.
-primitive :: AesonStr val => (a -> val) -> JsonPrintor val a b
-primitive render =
-  (printing render) {printorRenderArray = aesonPrimitives render}
-{-# INLINE primitive #-}
-
-{- | A partial t'JsonPrintor', rendering what it tries,
+{- | A partial t'JsonPrintor', rendering what it checks,
 or else null, as `jsonPrint` does.
 -}
-trying
-  :: AesonVal val
-  => (a -> Maybe val) -> (a -> Either JsonError val) -> JsonPrintor val a b
-trying attempt check = JsonPrintor
-  (const False) attempt (fromMaybe aesonNull . attempt) check Nothing
-
--- | Try each of the values, rendering them for a total printor.
-tryAll
-  :: Traversable f
-  => (Set String -> Bool) -> (a -> Maybe b) -> (a -> b) -> f a -> Maybe (f b)
-tryAll total attempt render = \as -> if isTotal
-  then Just (fmap render as)
-  else traverse attempt as
-  where
-    isTotal = total Set.empty
+trying :: AesonVal val => (a -> Either JsonError val) -> JsonPrintor val a b
+trying check =
+  JsonPrintor (const False) (either (\_ -> aesonNull) id . check) check
 
 {- | t'TupPrintor' prints the elements of a JSON array,
 counted to locate a failure of a later element.
-A single element keeps its rendering, so that mapping it composes.
 -}
 data TupPrintor val a b = TupPrintor
   { tupPrintorTotal :: !(Set String -> Bool)
-  , tupPrintorTry :: !(a -> Maybe (DList val))
   , tupPrintorRender :: !(a -> AesonElems val -> AesonElems val)
   , tupPrintorCheck :: !(a -> Elements val)
-  , tupPrintorElement :: !(Maybe (a -> val))
   }
 
 -- | Render a single element, before the rest.
@@ -1712,7 +1644,6 @@ data ObjPrintor val a b = ObjPrintor
   { objPrintorShapes :: [[Key]]
   , objPrintorRest :: !Bool
   , objPrintorTotal :: !(Set String -> Bool)
-  , objPrintorTry :: !(a -> Maybe (DList (Key, val)))
   , objPrintorRender :: !(a -> AesonProps val -> AesonProps val)
   , objPrintorCheck :: !(a -> Either JsonError [(Key, val)])
   }
@@ -1721,8 +1652,7 @@ printDuplicate :: Key -> Either JsonError a
 printDuplicate key = jsonMissing ("key " <> showKey key <> " twice") Nothing
 
 instance Functor (JsonPrintor val a) where
-  fmap _ (JsonPrintor total attempt render check renderArray) =
-    JsonPrintor total attempt render check renderArray
+  fmap _ (JsonPrintor total render check) = JsonPrintor total render check
   {-# INLINE fmap #-}
 {- | A printor's results are phantom, so that `Witherable.mapMaybe`,
 like `fmap`, keeps it, as @mapMaybe = dimapMaybe Just@ would observably,
@@ -1732,53 +1662,42 @@ instance Witherable.Filterable (JsonPrintor val a) where
   mapMaybe _ = coerce
 instance AesonVal val => Filtrator (JsonPrintor val)
 instance Profunctor (JsonPrintor val) where
-  dimap f _ (JsonPrintor total attempt render check renderArray) =
-    JsonPrintor total (attempt . f) (\a -> render $! f a) (check . f)
-      (fmap (. map f) renderArray)
+  dimap f _ (JsonPrintor total render check) =
+    JsonPrintor total (\a -> render $! f a) (check . f)
   _ #. p = coerce p
   p .# _ = coerce p
   {-# INLINE dimap #-}
   {-# INLINE (#.) #-}
   {-# INLINE (.#) #-}
 instance Cochoice (JsonPrintor val) where
-  unleft (JsonPrintor total attempt render check renderArray) =
-    JsonPrintor total (attempt . Left) (render . Left) (check . Left)
-      (fmap (. map Left) renderArray)
-  unright (JsonPrintor total attempt render check renderArray) =
-    JsonPrintor total (attempt . Right) (render . Right) (check . Right)
-      (fmap (. map Right) renderArray)
+  unleft (JsonPrintor total render check) =
+    JsonPrintor total (render . Left) (check . Left)
+  unright (JsonPrintor total render check) =
+    JsonPrintor total (render . Right) (check . Right)
   {-# INLINE unleft #-}
   {-# INLINE unright #-}
 instance CocartesianMonoidal (JsonPrintor val) where
-  zeroP = JsonPrintor (const True) absurd absurd absurd Nothing
+  zeroP = JsonPrintor (const True) absurd absurd
   p >+< q = JsonPrintor
     (\rules -> printorTotal p rules && printorTotal q rules)
-    (either (printorTry p) (printorTry q))
     (either (printorRender p) (printorRender q))
     (either (printorCheck p) (printorCheck q))
-    Nothing
   {-# INLINE zeroP #-}
   {-# INLINE (>+<) #-}
 instance AesonVal val => Choice (JsonPrintor val) where
-  left' p = trying
-    (either (printorTry p) (const Nothing))
-    (either (printorCheck p) (\_ -> jsonUnexpected Nothing))
-  right' p = trying
-    (either (const Nothing) (printorTry p))
-    (either (\_ -> jsonUnexpected Nothing) (printorCheck p))
+  left' p = trying (either (printorCheck p) (\_ -> jsonUnexpected Nothing))
+  right' p = trying (either (\_ -> jsonUnexpected Nothing) (printorCheck p))
   {-# INLINE left' #-}
   {-# INLINE right' #-}
 instance AesonVal val => CocartesianChoice (JsonPrintor val)
 instance AesonVal val => DisjunctiveMonoid (JsonPrintor val a b) where
-  falseP = trying (const Nothing) (\_ -> jsonUnexpected Nothing)
+  falseP = trying (\_ -> jsonUnexpected Nothing)
   p >|< q = JsonPrintor
     (\rules -> printorTotal p rules || printorTotal q rules)
-    (\a -> printorTry p a <|> printorTry q a)
-    (\a -> fromMaybe (printorRender q a) (printorTry p a))
+    (\a -> either (\_ -> printorRender q a) id (printorCheck p a))
     (\a -> case printorCheck p a of
       Left err1 -> onFailure (jsonOrElse err1) (printorCheck q a)
       success -> success)
-    Nothing
 {- | A `rule` labels its failures with its display name.
 Its totality assumes the rules being determined are total,
 by induction on the values printed.
@@ -1797,11 +1716,11 @@ instance (AesonStr val, x ~ (), y ~ ()) => IsString (JsonPrintor val x y) where
     where
       literal = aesonLiteral (Text.pack s)
 instance AesonStr val => JsonStr (JsonPrintor val) where
-  jsonText = primitive aesonText
+  jsonText = printing aesonText
   {-# INLINE jsonText #-}
-  jsonString = primitive aesonString
+  jsonString = printing aesonString
   jsonEncodedText encoding = withPrism encoding $ \encode _ ->
-    primitive (aesonEncodedText . encode)
+    printing (aesonEncodedText . encode)
   -- | Literals rendered once, & printed by their index.
   jsonEnumWith indexOf table = printing (indexArray rendered . indexOf)
     where
@@ -1810,55 +1729,47 @@ instance AesonStr val => JsonStr (JsonPrintor val) where
   {-# INLINE jsonEncodedText #-}
   {-# INLINE jsonEnumWith #-}
 instance AesonVal val => JsonVal (JsonPrintor val) where
-  jsonNull = primitive (const aesonNull)
+  jsonNull = printing (const aesonNull)
   -- | As the default, but rendering without an `Either` for every value.
   jsonNullable p = JsonPrintor
     (\rules -> printorTotal p rules)
-    (maybe (Just aesonNull) (printorTry p))
-    render
+    (maybe aesonNull (printorRender p))
     (maybe (Right aesonNull) (printorCheck p))
-    (aesonPrimitives render)
-    where
-      render = maybe aesonNull (printorRender p)
-  jsonBool = primitive aesonBool
+  jsonBool = printing aesonBool
   {-# INLINE jsonBool #-}
-  jsonNumber = primitive aesonNumber
-  jsonInt = primitive (aesonIntegral Encoding.int)
+  jsonNumber = printing aesonNumber
+  jsonInt = printing (aesonIntegral Encoding.int)
   {-# INLINE jsonInt #-}
-  jsonInt8 = primitive (aesonIntegral Encoding.int8)
-  jsonInt16 = primitive (aesonIntegral Encoding.int16)
-  jsonInt32 = primitive (aesonIntegral Encoding.int32)
-  jsonInt64 = primitive (aesonIntegral Encoding.int64)
-  jsonWord = primitive (aesonIntegral Encoding.word)
-  jsonWord8 = primitive (aesonIntegral Encoding.word8)
-  jsonWord16 = primitive (aesonIntegral Encoding.word16)
-  jsonWord32 = primitive (aesonIntegral Encoding.word32)
-  jsonWord64 = primitive (aesonIntegral Encoding.word64)
-  jsonInteger = primitive (aesonIntegral Encoding.integer)
-  jsonNatural = primitive (aesonIntegral (Encoding.integer . toInteger))
-  jsonDouble = primitive aesonDouble
+  jsonInt8 = printing (aesonIntegral Encoding.int8)
+  jsonInt16 = printing (aesonIntegral Encoding.int16)
+  jsonInt32 = printing (aesonIntegral Encoding.int32)
+  jsonInt64 = printing (aesonIntegral Encoding.int64)
+  jsonWord = printing (aesonIntegral Encoding.word)
+  jsonWord8 = printing (aesonIntegral Encoding.word8)
+  jsonWord16 = printing (aesonIntegral Encoding.word16)
+  jsonWord32 = printing (aesonIntegral Encoding.word32)
+  jsonWord64 = printing (aesonIntegral Encoding.word64)
+  jsonInteger = printing (aesonIntegral Encoding.integer)
+  jsonNatural = printing (aesonIntegral (Encoding.integer . toInteger))
+  jsonDouble = printing aesonDouble
   jsonValue = printing aesonValue
   jsonArray p = JsonPrintor
     (\rules -> printorTotal p rules)
-    (\as -> if printorTotal p Set.empty
-      then Just (render as)
-      else aesonList id <$> traverse (printorTry p) as)
     render
-    (\as -> aesonList id <$>
-      zipWithM (\i a -> jsonAt (Index i) (printorCheck p a)) [0 ..] as)
-    Nothing
+    (\as -> if printorTotal p Set.empty
+      then Right (render as)
+      else aesonList id <$>
+        zipWithM (\i a -> jsonAt (Index i) (printorCheck p a)) [0 ..] as)
     where
-      render = fromMaybe (aesonList (printorRender p)) (printorRenderArray p)
+      render = aesonList (printorRender p)
   {-# INLINE jsonArray #-}
   -- | As the default, but rendering an array of two elements directly.
   jsonPair p q = JsonPrintor
     (\rules -> printorTotal p rules && printorTotal q rules)
-    (\(a, c) -> aesonPair <$> printorTry p a <*> printorTry q c)
     render
     (\(a, c) -> aesonPair
       <$> jsonAt (Index 0) (printorCheck p a)
       <*> jsonAt (Index 1) (printorCheck q c))
-    Nothing
     where
       render (a, c) =
         let x = printorRender p a; y = printorRender q c
@@ -1867,11 +1778,9 @@ instance AesonVal val => JsonVal (JsonPrintor val) where
   -- | As the default, but rendering its one property directly.
   jsonTag k p = JsonPrintor
     (\rules -> printorTotal p rules)
-    (fmap (aesonTag key) . printorTry p)
     (\a -> let printed = printorRender p a
       in printed `seq` aesonTag key printed)
     (fmap (aesonTag key) . jsonAt (Key (Key.fromText k)) . printorCheck p)
-    Nothing
     where
       key = aesonKey @val (Key.fromText k)
   {-# INLINE jsonTag #-}
@@ -1881,23 +1790,16 @@ instance AesonVal val => JsonVal (JsonPrintor val) where
   {-# INLINE jsonTuple #-}
   jsonObject obj = case
     foldr ((<|>) . duplicateKey) Nothing (objPrintorShapes printor) of
-    Just key -> trying (const Nothing) (\_ -> printDuplicate key)
+    Just key -> trying (\_ -> printDuplicate key)
     Nothing
-      | objPrintorRest printor -> trying
-        (\a -> do
-          props <- toList <$> objPrintorTry printor a
-          guard (isNothing (duplicateKey (map fst props)))
-          Just (aesonObject props))
-        (\a -> do
+      | objPrintorRest printor -> trying $ \a -> do
           props <- objPrintorCheck printor a
           maybe (Right (aesonObject props)) printDuplicate
-            (duplicateKey (map fst props)))
+            (duplicateKey (map fst props))
       | otherwise -> JsonPrintor
         (\rules -> objPrintorTotal printor rules)
-        (fmap (aesonObject . toList) . objPrintorTry printor)
         renderObject
         (fmap aesonObject . objPrintorCheck printor)
-        Nothing
         where
           renderObject = fromMaybe
             (\a -> aesonProps
@@ -1931,18 +1833,14 @@ instance AesonVal val => JsonVal (JsonPrintor val) where
   {-# INLINE jsonObjectStrict #-}
 
 instance Functor (TupPrintor val a) where
-  fmap _ (TupPrintor total attempt render check single) =
-    TupPrintor total attempt render check single
+  fmap _ (TupPrintor total render check) = TupPrintor total render check
   {-# INLINE fmap #-}
 instance Applicative (TupPrintor val a) where
-  pure _ = TupPrintor
-    (const True) (const (Just mempty)) (\_ rest -> rest) mempty Nothing
+  pure _ = TupPrintor (const True) (\_ rest -> rest) mempty
   p <*> q = TupPrintor
     (\rules -> tupPrintorTotal p rules && tupPrintorTotal q rules)
-    (\a -> (<>) <$> tupPrintorTry p a <*> tupPrintorTry q a)
     (\a rest -> tupPrintorRender p a $! tupPrintorRender q a rest)
     (tupPrintorCheck p <> tupPrintorCheck q)
-    Nothing
   liftA2 f p q = fmap f p <*> q
   p *> q = fmap (\_ b -> b) p <*> q
   p <* q = fmap const p <*> q
@@ -1951,46 +1849,31 @@ instance Applicative (TupPrintor val a) where
   {-# INLINE liftA2 #-}
   {-# INLINE (*>) #-}
   {-# INLINE (<*) #-}
-instance AesonVal val => Profunctor (TupPrintor val) where
-  {-# SPECIALISE instance Profunctor (TupPrintor Value) #-}
-  {-# SPECIALISE instance Profunctor (TupPrintor Encoding) #-}
-  dimap f _ p = case tupPrintorElement p of
-    Just single ->
-      let projected a = single $! f a in TupPrintor total
-        (attempt . f) (renderElement projected) (check . f) (Just projected)
-    Nothing -> TupPrintor total (attempt . f)
-      (\a rest -> let b = f a in b `seq` render b rest) (check . f) Nothing
-    where
-      TupPrintor total attempt render check _ = p
+instance Profunctor (TupPrintor val) where
+  dimap f _ (TupPrintor total render check) = TupPrintor total
+    (\a rest -> let b = f a in b `seq` render b rest) (check . f)
   {-# INLINE dimap #-}
   lmap f = dimap f id
   {-# INLINE lmap #-}
   _ #. p = coerce p
   p .# _ = coerce p
-instance AesonVal val => CocartesianMonoidal (TupPrintor val) where
-  zeroP = TupPrintor (const True) absurd absurd absurd Nothing
+instance CocartesianMonoidal (TupPrintor val) where
+  zeroP = TupPrintor (const True) absurd absurd
   p >+< q = TupPrintor
     (\rules -> tupPrintorTotal p rules && tupPrintorTotal q rules)
-    (either (tupPrintorTry p) (tupPrintorTry q))
     (\e rest -> case e of
       Left a -> tupPrintorRender p a rest
       Right b -> tupPrintorRender q b rest)
     (either (tupPrintorCheck p) (tupPrintorCheck q))
-    Nothing
-instance AesonVal val => Distributor (TupPrintor val) where
+instance Distributor (TupPrintor val) where
   manyP p = TupPrintor
     (\rules -> tupPrintorTotal p rules)
-    (fmap mconcat . tryAll (tupPrintorTotal p) (tupPrintorTry p)
-      (\a -> fromMaybe mempty (tupPrintorTry p a)))
     (\as rest -> foldr (\a printed -> tupPrintorRender p a $! printed) rest as)
     (foldMap (tupPrintorCheck p))
-    Nothing
   optionalP p = TupPrintor
     (\rules -> tupPrintorTotal p rules)
-    (maybe (Just mempty) (tupPrintorTry p))
     (\ma rest -> maybe rest (\a -> tupPrintorRender p a rest) ma)
     (foldMap (tupPrintorCheck p))
-    Nothing
 -- | `optionP` omits its default.
 instance AesonVal val => Alternative (TupPrintor val a) where
   empty = falseP
@@ -2005,38 +1888,34 @@ instance AesonVal val => Choice (TupPrintor val) where
 unprintable :: Elements val
 unprintable = Elements (jsonUnexpected Nothing)
 
--- | A partial t'TupPrintor', rendering what it tries, or else nothing.
-tupTrying
-  :: AesonVal val
-  => (a -> Maybe (DList val)) -> (a -> Elements val) -> TupPrintor val a b
-tupTrying attempt check = TupPrintor (const False) attempt
-  (\a -> prependElems (fromMaybe mempty (attempt a))) check Nothing
+-- | A partial t'TupPrintor', rendering what it checks, or else nothing.
+tupTrying :: AesonVal val => (a -> Elements val) -> TupPrintor val a b
+tupTrying check = TupPrintor (const False)
+  (\a rest -> case check a of
+    Elements (Right (_, items)) -> prependElems items rest
+    Elements (Left _) -> rest)
+  check
 
--- | Render tried elements before others.
+-- | Render checked elements before others.
 prependElems :: AesonVal val => DList val -> AesonElems val -> AesonElems val
 prependElems items rest = foldr aesonElem rest items
 
 instance AesonVal val => CocartesianChoice (TupPrintor val) where
   alternate = \case
-    Left p -> tupTrying
-      (either (tupPrintorTry p) (const Nothing))
-      (either (tupPrintorCheck p) (\_ -> unprintable))
-    Right p -> tupTrying
-      (either (const Nothing) (tupPrintorTry p))
-      (either (\_ -> unprintable) (tupPrintorCheck p))
+    Left p -> tupTrying (either (tupPrintorCheck p) (\_ -> unprintable))
+    Right p -> tupTrying (either (\_ -> unprintable) (tupPrintorCheck p))
 instance AesonVal val => DisjunctiveMonoid (TupPrintor val a b) where
-  falseP = tupTrying (const Nothing) (\_ -> unprintable)
+  falseP = tupTrying (\_ -> unprintable)
   p >|< q = TupPrintor
     (\rules -> tupPrintorTotal p rules || tupPrintorTotal q rules)
-    (\a -> tupPrintorTry p a <|> tupPrintorTry q a)
-    (\a rest -> maybe
-      (tupPrintorRender q a rest) (`prependElems` rest) (tupPrintorTry p a))
+    (\a rest -> case tupPrintorCheck p a of
+      Elements (Right (_, items)) -> prependElems items rest
+      Elements (Left _) -> tupPrintorRender q a rest)
     (\a -> case (tupPrintorCheck p a, tupPrintorCheck q a) of
       (Elements (Left err0), Elements (Left err1)) ->
         Elements (Left (jsonOrElse err0 err1))
       (Elements (Left _), printed) -> printed
       (printed, _) -> printed)
-    Nothing
 
 instance AesonVal val => JsonTup (JsonPrintor val) (TupPrintor val) where
   {-# SPECIALISE instance JsonTup (JsonPrintor Value) (TupPrintor Value) #-}
@@ -2044,26 +1923,22 @@ instance AesonVal val => JsonTup (JsonPrintor val) (TupPrintor val) where
     JsonTup (JsonPrintor Encoding) (TupPrintor Encoding) #-}
   jsonElem p = TupPrintor
     (\rules -> printorTotal p rules)
-    (fmap DList.singleton . printorTry p)
     (renderElement (printorRender p))
     (\a -> Elements $ (\printed -> (1, pure printed))
       <$> jsonAt (Index 0) (printorCheck p a))
-    (Just (printorRender p))
   {-# INLINE jsonElem #-}
 
 instance Functor (ObjPrintor val a) where
-  fmap _ (ObjPrintor keys rest total attempt render check) =
-    ObjPrintor keys rest total attempt render check
+  fmap _ (ObjPrintor keys rest total render check) =
+    ObjPrintor keys rest total render check
   {-# INLINE fmap #-}
 instance Applicative (ObjPrintor val a) where
-  pure _ = ObjPrintor [[]] False
-    (const True) (const (Just mempty)) (\_ rest -> rest) (\_ -> Right [])
-  ObjPrintor keys0 rest0 total0 try0 render0 check0
-    <*> ObjPrintor keys1 rest1 total1 try1 render1 check1 = ObjPrintor
+  pure _ = ObjPrintor [[]] False (const True) (\_ rest -> rest) (\_ -> Right [])
+  ObjPrintor keys0 rest0 total0 render0 check0
+    <*> ObjPrintor keys1 rest1 total1 render1 check1 = ObjPrintor
       (liftA2 (<>) keys0 keys1)
       (rest0 || rest1)
       (\rules -> total0 rules && total1 rules)
-      (\a -> (<>) <$> try0 a <*> try1 a)
       (\a rest -> render0 a $! render1 a rest)
       (\a -> (<>) <$> check0 a <*> check1 a)
   liftA2 f p q = fmap f p <*> q
@@ -2075,10 +1950,8 @@ instance Applicative (ObjPrintor val a) where
   {-# INLINE (*>) #-}
   {-# INLINE (<*) #-}
 instance Profunctor (ObjPrintor val) where
-  dimap f _ (ObjPrintor keys rest total attempt render check) =
-    ObjPrintor keys rest total
-      (attempt . f) (\a props -> let b = f a in b `seq` render b props)
-      (check . f)
+  dimap f _ (ObjPrintor keys rest total render check) = ObjPrintor keys rest
+    total (\a props -> let b = f a in b `seq` render b props) (check . f)
   lmap f = dimap f id
   _ #. p = coerce p
   p .# _ = coerce p
@@ -2092,12 +1965,11 @@ instance AesonVal val => Choice (ObjPrintor val) where
   {-# INLINE left' #-}
   {-# INLINE right' #-}
 instance CocartesianMonoidal (ObjPrintor val) where
-  zeroP = ObjPrintor [] False (const True) absurd absurd absurd
+  zeroP = ObjPrintor [] False (const True) absurd absurd
   p >+< q = ObjPrintor
     (objPrintorShapes p <> objPrintorShapes q)
     (objPrintorRest p || objPrintorRest q)
     (\rules -> objPrintorTotal p rules && objPrintorTotal q rules)
-    (either (objPrintorTry p) (objPrintorTry q))
     (\e props -> case e of
       Left a -> objPrintorRender p a props
       Right b -> objPrintorRender q b props)
@@ -2107,41 +1979,37 @@ instance CocartesianMonoidal (ObjPrintor val) where
 instance AesonVal val => CocartesianChoice (ObjPrintor val) where
   alternate = \case
     Left p -> objTrying p
-      (either (objPrintorTry p) (const Nothing))
       (either (objPrintorCheck p) (\_ -> jsonUnexpected Nothing))
     Right p -> objTrying p
-      (either (const Nothing) (objPrintorTry p))
       (either (\_ -> jsonUnexpected Nothing) (objPrintorCheck p))
   {-# INLINE alternate #-}
 instance AesonVal val => DisjunctiveMonoid (ObjPrintor val a b) where
-  falseP = ObjPrintor [] False (const False) (const Nothing)
-    (\_ props -> props) (\_ -> jsonUnexpected Nothing)
+  falseP = ObjPrintor [] False (const False) (\_ props -> props)
+    (\_ -> jsonUnexpected Nothing)
   p >|< q = ObjPrintor
     (objPrintorShapes p <> objPrintorShapes q)
     (objPrintorRest p || objPrintorRest q)
     (\rules -> objPrintorTotal p rules || objPrintorTotal q rules)
-    (\a -> objPrintorTry p a <|> objPrintorTry q a)
-    (\a props -> maybe
-      (objPrintorRender q a props) (`prependProps` props) (objPrintorTry p a))
+    (\a props -> either (\_ -> objPrintorRender q a props)
+      (`prependProps` props) (objPrintorCheck p a))
     (\a -> case objPrintorCheck p a of
       Left err -> onFailure (jsonOrElse err) (objPrintorCheck q a)
       success -> success)
 
--- | A partial t'ObjPrintor' of another's shapes, rendering what it tries.
+-- | A partial t'ObjPrintor' of another's shapes, rendering what it checks.
 objTrying
   :: AesonVal val
   => ObjPrintor val x y
-  -> (a -> Maybe (DList (Key, val)))
-  -> (a -> Either JsonError [(Key, val)])
-  -> ObjPrintor val a b
-objTrying p attempt = ObjPrintor (objPrintorShapes p) (objPrintorRest p)
-  (const False) attempt
-  (\a props -> prependProps (fromMaybe mempty (attempt a)) props)
+  -> (a -> Either JsonError [(Key, val)]) -> ObjPrintor val a b
+objTrying p check = ObjPrintor (objPrintorShapes p) (objPrintorRest p)
+  (const False)
+  (\a props -> either (\_ -> props) (`prependProps` props) (check a))
+  check
 
--- | Render tried properties before others, encoding their keys.
+-- | Render checked properties before others, encoding their keys.
 prependProps
   :: forall val. AesonVal val
-  => DList (Key, val) -> AesonProps val -> AesonProps val
+  => [(Key, val)] -> AesonProps val -> AesonProps val
 prependProps props rest =
   foldr (\(key, value) -> aesonProp (aesonKey @val key) value) rest props
 
@@ -2151,7 +2019,6 @@ instance AesonVal val => JsonObj (JsonPrintor val) (ObjPrintor val) where
     JsonObj (JsonPrintor Encoding) (ObjPrintor Encoding) #-}
   jsonDict key p = ObjPrintor [[]] True
     (\rules -> printorTotal p rules)
-    (fmap DList.fromList . traverse (\(a, c) -> (keyOf a,) <$> printorTry p c))
     (\entries rest -> foldr
       (\(a, c) props -> renderProperty (aesonKey @val (keyOf a)) p c props)
       rest entries)
@@ -2161,22 +2028,18 @@ instance AesonVal val => JsonObj (JsonPrintor val) (ObjPrintor val) where
       keyOf = runKeyPrintor key
   k !: p = ObjPrintor [[key]] False
     (\rules -> printorTotal p rules)
-    (fmap property . printorTry p)
     (renderProperty encodedKey p)
     (printProperty key p)
     where
       key = Key.fromText k
       encodedKey = aesonKey @val key
-      property printed = DList.singleton (key, printed)
   k ?: p = ObjPrintor [[key]] False
     (\rules -> printorTotal p rules)
-    (maybe (Just mempty) (fmap property . printorTry p))
     (\ma rest -> maybe rest (\a -> renderProperty encodedKey p a rest) ma)
     (maybe (Right []) (printProperty key p))
     where
       key = Key.fromText k
       encodedKey = aesonKey @val key
-      property printed = DList.singleton (key, printed)
   {-# INLINE jsonDict #-}
   {-# INLINE (!:) #-}
   {-# INLINE (?:) #-}
@@ -2190,13 +2053,11 @@ printTuple
   => (forall q. JsonTup (JsonPrintor val) q => q a b) -> JsonPrintor val a b
 printTuple tup = case tup @(TupPrintor val) of
   -- The grammar's printor, instantiated once, rather than in each field.
-  TupPrintor total attempt render check _ -> JsonPrintor
+  TupPrintor total render check -> JsonPrintor
     (\rules -> total rules)
-    (fmap (aesonList id . toList) . attempt)
     (\a -> aesonElems (render a (aesonElemsEmpty @val)))
     (\a -> case check a of
       Elements printed -> aesonList id . toList . snd <$> printed)
-    Nothing
 {-# INLINE printTuple #-}
 
 -- | Print the properties of a map, whose keys are distinct, as an object.
@@ -2207,13 +2068,10 @@ printDistinct
   -> JsonPrintor val c d -> JsonPrintor val m n
 printDistinct fold key p = JsonPrintor
   (\rules -> printorTotal p rules)
-  (fmap aesonObject . fold attempt (Just []))
   (aesonMap key fold (printorRender p))
   (fmap aesonObject . fold check (Right []))
-  Nothing
   where
     keyOf = runKeyPrintor key
-    attempt a c rest = (:) . (keyOf a,) <$> printorTry p c <*> rest
     check a c rest = (:) . (k,) <$> jsonAt (Key k) (printorCheck p c) <*> rest
       where
         k = keyOf a
