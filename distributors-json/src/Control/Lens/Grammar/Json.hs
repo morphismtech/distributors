@@ -441,11 +441,26 @@ class
   jsonNull :: p () ()
   jsonBool :: p Bool Bool
   jsonNumber :: p Scientific Scientific
-  {- | A bounded integral number, encoded by @aeson@'s direct encoder,
-  defaulting to an integer of `jsonNumber`.
-  -}
-  jsonBoundedIntegral :: (Integral a, Bounded a) => (a -> Encoding) -> p a a
-  jsonBoundedIntegral _ = _BoundedInteger ?< jsonNumber
+  jsonInt :: p Int Int
+  jsonInt = jsonBoundedInteger
+  jsonInt8 :: p Int8 Int8
+  jsonInt8 = jsonBoundedInteger
+  jsonInt16 :: p Int16 Int16
+  jsonInt16 = jsonBoundedInteger
+  jsonInt32 :: p Int32 Int32
+  jsonInt32 = jsonBoundedInteger
+  jsonInt64 :: p Int64 Int64
+  jsonInt64 = jsonBoundedInteger
+  jsonWord :: p Word Word
+  jsonWord = jsonBoundedInteger
+  jsonWord8 :: p Word8 Word8
+  jsonWord8 = jsonBoundedInteger
+  jsonWord16 :: p Word16 Word16
+  jsonWord16 = jsonBoundedInteger
+  jsonWord32 :: p Word32 Word32
+  jsonWord32 = jsonBoundedInteger
+  jsonWord64 :: p Word64 Word64
+  jsonWord64 = jsonBoundedInteger
   jsonInteger :: p Integer Integer
   jsonInteger = _Integer ?< jsonNumber
   jsonNatural :: p Natural Natural
@@ -632,7 +647,7 @@ class Alternator q => JsonTup p q | q -> p where
 Each key may be read or written at most once.
 A required property, @k !: v@, is like TypeScript's @{k: T}@,
 and an optional property, @k ?: v@, may be missing, like @{k?: T}@.
-A property with a default, @"limit" ?: json != 10@,
+A property with a default, @"limit" ?: jsonInt != 10@,
 like @aeson@'s @.:?@ & @.!=@, is missing exactly when it's the default.
 Its properties are `JsonVal` grammars, which determine its type.
 -}
@@ -964,8 +979,26 @@ instance JsonVal JsonParsor where
     Number n -> Just n
     _ -> Nothing
   {-# INLINE jsonNumber #-}
-  jsonBoundedIntegral _ = boundedIntParsor
-  {-# INLINE jsonBoundedIntegral #-}
+  jsonInt = boundedIntParsor
+  {-# INLINE jsonInt #-}
+  jsonInt8 = boundedIntParsor
+  {-# INLINE jsonInt8 #-}
+  jsonInt16 = boundedIntParsor
+  {-# INLINE jsonInt16 #-}
+  jsonInt32 = boundedIntParsor
+  {-# INLINE jsonInt32 #-}
+  jsonInt64 = boundedIntParsor
+  {-# INLINE jsonInt64 #-}
+  jsonWord = boundedIntParsor
+  {-# INLINE jsonWord #-}
+  jsonWord8 = boundedIntParsor
+  {-# INLINE jsonWord8 #-}
+  jsonWord16 = boundedIntParsor
+  {-# INLINE jsonWord16 #-}
+  jsonWord32 = boundedIntParsor
+  {-# INLINE jsonWord32 #-}
+  jsonWord64 = boundedIntParsor
+  {-# INLINE jsonWord64 #-}
   jsonDouble = primitiveParsor "number" $ \case
     Number n -> Just (toRealFloat n)
     _ -> Nothing
@@ -1705,8 +1738,17 @@ instance AesonVal val => JsonVal (JsonPrintor val) where
   jsonBool = printing aesonBool
   {-# INLINE jsonBool #-}
   jsonNumber = printing aesonNumber
-  jsonBoundedIntegral = printing . aesonIntegral
-  {-# INLINE jsonBoundedIntegral #-}
+  jsonInt = printing (aesonIntegral Encoding.int)
+  {-# INLINE jsonInt #-}
+  jsonInt8 = printing (aesonIntegral Encoding.int8)
+  jsonInt16 = printing (aesonIntegral Encoding.int16)
+  jsonInt32 = printing (aesonIntegral Encoding.int32)
+  jsonInt64 = printing (aesonIntegral Encoding.int64)
+  jsonWord = printing (aesonIntegral Encoding.word)
+  jsonWord8 = printing (aesonIntegral Encoding.word8)
+  jsonWord16 = printing (aesonIntegral Encoding.word16)
+  jsonWord32 = printing (aesonIntegral Encoding.word32)
+  jsonWord64 = printing (aesonIntegral Encoding.word64)
   jsonInteger = printing (aesonIntegral Encoding.integer)
   jsonNatural = printing (aesonIntegral (Encoding.integer . toInteger))
   jsonDouble = printing aesonDouble
@@ -1772,6 +1814,15 @@ instance AesonVal val => JsonVal (JsonPrintor val) where
   {-# INLINE jsonNull #-}
   {-# INLINE jsonNullable #-}
   {-# INLINE jsonNumber #-}
+  {-# INLINE jsonInt8 #-}
+  {-# INLINE jsonInt16 #-}
+  {-# INLINE jsonInt32 #-}
+  {-# INLINE jsonInt64 #-}
+  {-# INLINE jsonWord #-}
+  {-# INLINE jsonWord8 #-}
+  {-# INLINE jsonWord16 #-}
+  {-# INLINE jsonWord32 #-}
+  {-# INLINE jsonWord64 #-}
   {-# INLINE jsonInteger #-}
   {-# INLINE jsonNatural #-}
   {-# INLINE jsonDouble #-}
@@ -2612,6 +2663,9 @@ boundedScientific s = s <$ guard (abs (base10Exponent s) <= 1024)
 _BoundedInteger :: (Integral a, Bounded a) => Prism' Scientific a
 _BoundedInteger = prism' fromIntegral toBoundedInteger
 
+jsonBoundedInteger :: (Integral a, Bounded a, JsonVal p) => p a a
+jsonBoundedInteger = _BoundedInteger ?< jsonNumber
+
 _Integer :: Prism' Scientific Integer
 _Integer = prism' fromInteger $
   boundedScientific >=> either (const Nothing) Just . floatingOrInteger @Double
@@ -2750,43 +2804,43 @@ instance HasResolution a => Json (Fixed a) where
   json = jsonRealFrac
   jsonKey = Just (iso realToFrac realToFrac >~ jsonScientificKey)
 instance Json Int where
-  json = jsonTyped (jsonBoundedIntegral Encoding.int)
+  json = jsonTyped jsonInt
   {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Int8 where
-  json = jsonTyped (jsonBoundedIntegral Encoding.int8)
+  json = jsonTyped jsonInt8
   {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Int16 where
-  json = jsonTyped (jsonBoundedIntegral Encoding.int16)
+  json = jsonTyped jsonInt16
   {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Int32 where
-  json = jsonTyped (jsonBoundedIntegral Encoding.int32)
+  json = jsonTyped jsonInt32
   {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Int64 where
-  json = jsonTyped (jsonBoundedIntegral Encoding.int64)
+  json = jsonTyped jsonInt64
   {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Word where
-  json = jsonTyped (jsonBoundedIntegral Encoding.word)
+  json = jsonTyped jsonWord
   {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Word8 where
-  json = jsonTyped (jsonBoundedIntegral Encoding.word8)
+  json = jsonTyped jsonWord8
   {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Word16 where
-  json = jsonTyped (jsonBoundedIntegral Encoding.word16)
+  json = jsonTyped jsonWord16
   {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Word32 where
-  json = jsonTyped (jsonBoundedIntegral Encoding.word32)
+  json = jsonTyped jsonWord32
   {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Word64 where
-  json = jsonTyped (jsonBoundedIntegral Encoding.word64)
+  json = jsonTyped jsonWord64
   {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Integer where
@@ -3313,6 +3367,10 @@ compatible with @aeson@'s generic instances by the same options,
 defined as a `rule` named by its `Typeable` type, so that each
 instantiation of a parametric type is its own (possibly recursive)
 definition.
+
+For hot instances used across modules, add an @INLINABLE@ pragma on `json`
+so GHC can specialize the generic representation to each interpreter
+(such as `jsonEncode`).
 -}
 jsonGeneric
   :: forall a d f p
