@@ -23,9 +23,9 @@ module Control.Lens.Grammar
   , saratiRegGrammar
     -- * Context-free grammar
   , Grammar
-  , RegBnf (..)
-  , regbnfG
-  , regbnfGrammar
+  , Sarati (..)
+  , saratiG
+  , saratiGrammar
   , applicativeG
   , transducerG
     -- * Context-sensitive grammar
@@ -53,6 +53,7 @@ import Control.Lens.Grammar.Token
 import Control.Lens.Grammar.Symbol
 import Data.Bifunctor.Joker
 import Data.Char (ord)
+import qualified Data.Map.Strict as Map
 import Data.Maybe hiding (mapMaybe)
 import Data.Monoid
 import Data.Monoid.Disjunctive
@@ -231,7 +232,7 @@ coming from the `BackusNaurForm` interface
 * and general recursion.
 
 `Control.Lens.Grammar.saratiRegGrammar` and
-`Control.Lens.Grammar.regbnfGrammar` are examples of context-free
+`Control.Lens.Grammar.saratiGrammar` are examples of context-free
 `Grammar`s. Regular expressions are a form of expression algebra.
 Let's see a similar but simpler example,
 the algebra of arithmetic expressions of natural numbers.
@@ -278,7 +279,7 @@ arithGrammar = ruleRec "arith" sumG
 
 We can generate grammar strings, printers and parsers from @arithGrammar@.
 
->>> putStringLn (regbnfG arithGrammar)
+>>> putStringLn (saratiG arithGrammar)
 {start} = \q{arith}
 {arith} = \q{sum}
 {factor} = \q{number}|\(\q{arith}\)
@@ -410,7 +411,7 @@ but being unscoped means it isn't added to the context.
 If all bound actions are unscoped,
 and filtration & failure handling aren't used,
 then a `CtxGrammar` can be rewritten as a `Grammar` since it is context-free.
-We can't generate a t'RegBnf' from a `CtxGrammar` since the `rule`s
+We can't generate a t'Sarati' from a `CtxGrammar` since the `rule`s
 aren't static, but dynamic and contextual.
 We can generate parsers and printers as expected.
 
@@ -658,19 +659,20 @@ newtype SaratiReg = SaratiReg {runSaratiReg :: RegEx Char Void}
     , Matching String
     )
 
-{- | t'RegBnf's are an embedded domain specific language
-of Backus-Naur forms extended by regular expression strings.
+{- | t'Sarati' is an embedded domain specific language for
+Sarati Level 3 context-free grammars (Backus-Naur forms extended by
+regular expressions).
 
-A t'RegBnf' consists of a distinguished start expression,
-and a set of named `rule`s over @RegEx Char String@.
+A t'Sarati' consists of a distinguished start expression,
+and a map of named `rule`s over @RegEx Char String@.
 
->>> putStringLn (rule "baz" (terminal "foo" >|< terminal "bar") :: RegBnf)
+>>> putStringLn (rule "baz" (terminal "foo" >|< terminal "bar") :: Sarati)
 {start} = \q{baz}
 {baz} = foo|bar
 
 Like t'SaratiReg's they have a string-like interface.
 
->>> let bnf = fromString "{start} = foo|bar" :: RegBnf
+>>> let bnf = fromString "{start} = foo|bar" :: Sarati
 >>> putStringLn bnf
 {start} = foo|bar
 >>> bnf
@@ -678,24 +680,24 @@ Like t'SaratiReg's they have a string-like interface.
 >>> :type toList bnf
 toList bnf :: [Char]
 
-t'RegBnf's can be generated from context-free `Grammar`s
-with `Control.Lens.Grammar.regbnfG`.
+t'Sarati' grammars can be generated from context-free `Grammar`s
+with `Control.Lens.Grammar.saratiG`.
 
->>> :type regbnfG regbnfGrammar
-regbnfG regbnfGrammar :: RegBnf
+>>> :type saratiG saratiGrammar
+saratiG saratiGrammar :: Sarati
 
-Like t'SaratiReg's, t'RegBnf's can be constructed using
+Like t'SaratiReg's, t'Sarati' can be constructed using
 `Lexical`, `Monoid` and `KleeneStarAlgebra` combinators.
 But they also support `BackusNaurForm` `rule`s and `ruleRec`s.
 
 >>> putStringLn (rule "baz" (bnf >|< terminal "baz"))
 {start} = \q{baz}
 {baz} = foo|bar|baz
->>> putStringLn (ruleRec "∞-loop" (\x -> x) :: RegBnf)
+>>> putStringLn (ruleRec "∞-loop" (\x -> x) :: Sarati)
 {start} = \q{∞-loop}
 {∞-loop} = \q{∞-loop}
 -}
-newtype RegBnf = RegBnf {runRegBnf :: Bnf (RegEx Char String)}
+newtype Sarati = Sarati {runSarati :: Bnf (RegEx Char String)}
   deriving newtype
     ( Eq, Ord
     , Semigroup, Monoid, DisjunctiveMonoid, KleeneStarAlgebra
@@ -711,11 +713,11 @@ makeNestedPrisms ''CategoryTest
 makeNestedPrisms ''GeneralCategory
 makeNestedPrisms ''SaratiChar
 makeNestedPrisms ''SaratiReg
-makeNestedPrisms ''RegBnf
+makeNestedPrisms ''Sarati
 
 {- | `saratiCharGrammar` is a `Grammar` for t'SaratiChar' character classes.
 
->>> putStringLn (regbnfG saratiCharGrammar)
+>>> putStringLn (saratiG saratiCharGrammar)
 {start} = \q{cc}
 {cat} = Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
 {cc} = \q{class}(\|\q{class})*
@@ -874,7 +876,7 @@ It can't be a `RegGrammar`, since t'SaratiReg's include parenthesization.
 But [balanceBy parentheses](https://en.wikipedia.org/wiki/Dyck_language)
 are a context-free language.
 
->>> putStringLn (regbnfG saratiRegGrammar)
+>>> putStringLn (saratiG saratiRegGrammar)
 {start} = \q{rg}
 {cat} = Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
 {char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Cc}]|\\\q{char-escaped}
@@ -942,12 +944,13 @@ charG = rule "char" $
       *< terminal "}"
 
 {- |
-`regbnfGrammar` is a context-free `Grammar` for t'RegBnf's.
+`saratiGrammar` is a context-free `Grammar` for t'Sarati' grammars.
 That means that it can generate a self-hosted definition.
 
->>> putStringLn (regbnfG regbnfGrammar)
-{start} = \q{regbnf}
+>>> putStringLn (saratiG saratiGrammar)
+{start} = \q{cfg}
 {cat} = Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
+{cfg} = \{start\} = \q{cfg-rhs}(\n\q{nonterminal} = \q{cfg-rhs})*
 {cfg-atom} = \\q\q{nonterminal}|\q{class}|\(\q{cfg-rhs}\)
 {cfg-expr} = \q{cfg-atom}\q{quantifier}?
 {cfg-rhs} = \q{cfg-seq}(\|\q{cfg-seq})*
@@ -962,12 +965,12 @@ That means that it can generate a self-hosted definition.
 {nat} = [0123456789]+
 {nonterminal} = \{\q{char}*\}
 {quantifier} = [\*\+\?]|\{\q{nat}(,\q{nat}?)?\}
-{regbnf} = \{start\} = \q{cfg-rhs}(\n\q{nonterminal} = \q{cfg-rhs})*
 -}
-regbnfGrammar :: Grammar Char RegBnf
-regbnfGrammar = rule "regbnf" $ _RegBnf . _Bnf >~
-  terminal "{start} = " >* cfgExprG >*< (listed ~< manyP
-    (terminal "\n" >* nonterminalG *< terminal " = " >*< cfgExprG))
+saratiGrammar :: Grammar Char Sarati
+saratiGrammar = rule "cfg" $ _Sarati . _Bnf >~
+  terminal "{start} = " >* cfgExprG >*<
+    (iso Map.toAscList (Map.fromListWith (>|<)) >~ manyP
+      (terminal "\n" >* nonterminalG *< terminal " = " >*< cfgExprG))
 
 
 {- | `saratiRegG` generates a t'SaratiReg' from a regular grammar.
@@ -977,13 +980,13 @@ the type system will prevent `saratiRegG` from being applied to them.
 saratiRegG :: RegGrammar Char a -> SaratiReg
 saratiRegG rex = runGrammor rex
 
-{- | `regbnfG` generates a t'RegBnf' from a context-free `Grammar`.
+{- | `saratiG` generates a t'Sarati' grammar from a context-free `Grammar`.
 Since `CtxGrammar`s aren't context-free,
-the type system will prevent `regbnfG` from being applied to a `CtxGrammar`.
+the type system will prevent `saratiG` from being applied to a `CtxGrammar`.
 It can apply to a `RegGrammar`.
 -}
-regbnfG :: Grammar Char a -> RegBnf
-regbnfG bnf = runGrammor bnf
+saratiG :: Grammar Char a -> Sarati
+saratiG bnf = runGrammor bnf
 
 {- | Compile a `Grammar` into a t'Transducer'.
 
@@ -1212,7 +1215,7 @@ monadG
 monadG joker = runJoker joker
 
 {- | `putStringLn` is a utility that generalizes `putStrLn`
-to string-like interfaces such as t'SaratiChar', t'SaratiReg' and t'RegBnf'.
+to string-like interfaces such as t'SaratiChar', t'SaratiReg' and t'Sarati'.
 -}
 putStringLn :: (IsList string, Item string ~ Char) => string -> IO ()
 putStringLn = putStrLn . toList
@@ -1256,25 +1259,25 @@ instance Show SaratiReg where
   showsPrec precision = showsPrec precision . toList
 instance Read SaratiReg where
   readsPrec = readsGrammar saratiRegGrammar
-instance IsList RegBnf where
-  type Item RegBnf = Char
+instance IsList Sarati where
+  type Item Sarati = Char
   fromList
     = fromMaybe falseP
     . listToMaybe
     . mapMaybe prsF
-    . readP_to_S (readG regbnfGrammar)
+    . readP_to_S (readG saratiGrammar)
     where
-      prsF (regbnf,"") = Just regbnf
+      prsF (cfg,"") = Just cfg
       prsF _ = Nothing
   toList
     = maybe "{start} = []" ($ "")
-    . printP regbnfGrammar
-instance IsString RegBnf where
+    . printP saratiGrammar
+instance IsString Sarati where
   fromString = fromList
-instance Show RegBnf where
+instance Show Sarati where
   showsPrec precision = showsPrec precision . toList
-instance Read RegBnf where
-  readsPrec = readsGrammar regbnfGrammar
+instance Read Sarati where
+  readsPrec = readsGrammar saratiGrammar
 
 {- | Read a string literal, as `String`'s `readsPrec` does,
 & its text by a `Grammar`, so that @read . show = id@.

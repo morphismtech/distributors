@@ -166,8 +166,8 @@ examples =
 statics :: Benchmark
 statics = bgroup "static"
   [ bench "saratiReg sepBy" $ whnf (length . show . saratiRegG) (sepBy commaG several digitG)
-  , bench "regbnf json" $ whnf (length . show . regbnfG) jsonGrammar
-  , bench "regbnf expr" $ whnf (length . show . regbnfG) exprGrammar
+  , bench "sarati json" $ whnf (length . show . saratiG) jsonGrammar
+  , bench "sarati expr" $ whnf (length . show . saratiG) exprGrammar
   ]
 
 -- | Optics as lenses, at functions.

@@ -2825,7 +2825,7 @@ Bnf {startBnf = JsonBoolean, rulesBnf = fromList []}
 Bnf {startBnf = JsonUnion [JsonNull,JsonRule "GHC.Types.Ordering"], rulesBnf = fromList [("GHC.Types.Ordering",JsonUnion [JsonLiteral "LT",JsonLiteral "EQ",JsonLiteral "GT"])]}
 -}
 jsonType :: forall (a :: Type) -> Json a => Bnf JsonType
-jsonType a = Bnf start (Set.fromList (Map.toList rules))
+jsonType a = Bnf start rules
   where
     JsonTypor typed = json @a @JsonTypor
     (start, rules) = runState (runReaderT typed Map.empty) Map.empty
@@ -3051,7 +3051,7 @@ tsDeclarations bnfs =
       [(names Map.! key, ruleType) | (key, ruleType) <- Map.toList rules]
   ]
   where
-    rules = Map.fromList (concatMap (Set.toList . rulesBnf) bnfs)
+    rules = Map.unions (map rulesBnf bnfs)
     names = foldl' name Map.empty (Map.keys rules)
     name named key = Map.insert key fresh named
       where

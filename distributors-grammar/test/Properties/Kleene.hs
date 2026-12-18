@@ -110,8 +110,8 @@ kleeneProperties = do
     prop "reads a SaratiReg, leaving the rest" $ \(x :: RegEx Char Void) ->
       let r = reparsed (SaratiReg x)
       in reads (show r <> " rest") === [(r, " rest")]
-    it "read . show = id for RegBnf" $ do
-      let bnf = fromString "{start} = \\q{a}|b*\n{a} = a" :: RegBnf
+    it "read . show = id for Sarati" $ do
+      let bnf = fromString "{start} = \\q{a}|b*\n{a} = a" :: Sarati
       read (show bnf) `shouldBe` bnf
       read (show [bnf]) `shouldBe` [bnf]
   describe "SaratiReg escapes control characters" $ do
@@ -285,7 +285,7 @@ kleeneProperties = do
     describe "matches suffixes as the pattern matches words" $
       for_ derivativePatterns $ \pattern -> it (show pattern) $
         once $ within 5000000 $
-          let bnf = runRegBnf (fromString pattern)
+          let bnf = runSarati (fromString pattern)
           in conjoin
             [ counterexample (show (prefix, suffix))
                 ((suffix =~ diffB prefix bnf) === (word =~ bnf))

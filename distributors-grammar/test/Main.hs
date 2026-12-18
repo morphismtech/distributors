@@ -83,7 +83,7 @@ testCfg isLL1 examples grammar = do
   describe "examples" $ for_ examples $ \(expectedSyntax, expectedString) -> do
     testCtxGrammar isLL1 grammar (expectedSyntax, expectedString)
     it ("should match " <> expectedString <> " correctly") $ do
-      let actualMatch = expectedString =~ regbnfG grammar
+      let actualMatch = expectedString =~ saratiG grammar
       actualMatch `shouldBe` True
   describe "transducerG" $ do
     it "should generate the hundred shorted valid words in a language" $ do

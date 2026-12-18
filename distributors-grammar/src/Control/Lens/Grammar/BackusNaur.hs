@@ -30,7 +30,8 @@ import Data.Bifunctor.Joker
 import Data.Coerce
 import Data.Function
 import Data.List (stripPrefix)
-import qualified Data.Map as Map
+import qualified Data.Map.Strict as Map
+import Data.Map.Strict (Map)
 import Data.MemoTrie (HasTrie, memo, memo2)
 import Data.Monoid.Disjunctive
 import qualified Data.Set as Set
@@ -83,7 +84,7 @@ failBnf :: (BackusNaurForm bnf, DisjunctiveMonoid bnf) => String -> bnf
 failBnf msg = rule msg falseP
 
 {- | A t'Bnf' consists of a distinguished starting rule
-and a set of named rules. When a t'Bnf' supports `NonTerminalSymbol`s,
+and a map of named rules. When a t'Bnf' supports `NonTerminalSymbol`s,
 then it supports the `BackusNaurForm` interface
 by replacing recursive calls with `nonTerminal`s.
 
@@ -92,23 +93,24 @@ by replacing recursive calls with `nonTerminal`s.
 -}
 data Bnf rule = Bnf
   { startBnf :: rule
-  , rulesBnf :: Set (String, rule)
-  } deriving stock (Eq, Ord, Show, Read)
+  , rulesBnf :: Map String rule
+  } deriving stock (Eq, Ord, Show, Read, Functor, Foldable, Traversable)
 
 {- | Lift a rule to a t'Bnf'. -}
-liftBnf0 :: Ord a => a -> Bnf a
-liftBnf0 a = Bnf a mempty
+liftBnf0 :: a -> Bnf a
+liftBnf0 a = Bnf a Map.empty
 
 {- | Lift a function of rules to t'Bnf's. -}
-liftBnf1 :: (Coercible a b, Ord b) => (a -> b) -> Bnf a -> Bnf b
-liftBnf1 f (Bnf start rules) = Bnf (f start) (Set.map coerce rules)
+liftBnf1 :: Coercible a b => (a -> b) -> Bnf a -> Bnf b
+liftBnf1 f (Bnf start rules) = Bnf (f start) (fmap coerce rules)
 
 {- | Lift a binary function of rules to t'Bnf's. -}
 liftBnf2
-  :: (Coercible a c, Coercible b c, Ord c)
+  :: (Coercible a c, Coercible b c, DisjunctiveMonoid c)
   => (a -> b -> c) -> Bnf a -> Bnf b -> Bnf c
 liftBnf2 f (Bnf start0 rules0) (Bnf start1 rules1) =
-  Bnf (f start0 start1) (Set.map coerce rules0 <> Set.map coerce rules1)
+  Bnf (f start0 start1)
+    (Map.unionWith (>|<) (fmap coerce rules0) (fmap coerce rules1))
 
 {- |
 The [Brzozowski derivative]
@@ -125,7 +127,7 @@ See Might, Darais & Spiewak, [Parsing With Derivatives]
 diffB
   :: (Categorized token, HasTrie token, Show token)
   => [token] -> Bnf (RegEx token String) -> Bnf (RegEx token String)
-diffB w (Bnf start rules) = Bnf l (rules <> Set.fromList derived)
+diffB w (Bnf start rules) = Bnf l (Map.union rules (Map.fromList derived))
   where
     -- (matches? w L), short of its final (δ L)
     l = foldl' (flip d) start w
@@ -149,27 +151,24 @@ diffB w (Bnf start rules) = Bnf l (rules <> Set.fromList derived)
     δ = memo $ \l1 ->
       let
         names = fixpoint
-          (\ns -> Set.filter (any (nullable ns) . ruleOf) (reach l1))
+          (\ns -> Set.filter (nullable ns . ruleOf) (reach l1))
           Set.empty
       in nullable names l1
     -- names stand for nodes, a derivative's for (D c L) of its L
     named c name = "∂" <> show c <> " " <> name
-    ruleOf name = Map.findWithDefault derivative name bodies
+    ruleOf name = Map.findWithDefault derivative name rules
       where
-        derivative = concat
-          [ d c <$> ruleOf name'
+        derivative = anyP (uncurry d)
+          [ (c, ruleOf name')
           | c <- cs, Just name' <- [stripPrefix (named c "") name] ]
-    bodies = Map.fromListWith (flip (<>))
-      [(name, [l1]) | (name, l1) <- Set.toList rules]
     cs = Set.toList (Set.fromList w)
     reach l1 = fixpoint
-      (\names -> names <> foldMap (foldMap nonTerminals . ruleOf) names)
+      (\names -> names <> foldMap (nonTerminals . ruleOf) names)
       (nonTerminals l1)
     derived =
-      [ (name, l1)
+      [ (name, ruleOf name)
       | name <- Set.toList (reach l)
-      , Map.notMember name bodies
-      , l1 <- ruleOf name ]
+      , Map.notMember name rules ]
 
 -- (δ L), given the names of rules which are nullable.
 nullable :: Set String -> RegEx token String -> Bool
@@ -194,23 +193,23 @@ fixpoint :: Eq a => (a -> a) -> a -> a
 fixpoint f a = let a' = f a in if a' == a then a else fixpoint f a'
 
 -- instances
-instance (Ord rule, NonTerminalSymbol rule)
+instance (DisjunctiveMonoid rule, NonTerminalSymbol rule)
   => BackusNaurForm (Bnf rule) where
     rule label (Bnf newRule oldRules) = (nonTerminal label)
-      {rulesBnf = Set.insert (label, newRule) oldRules}
+      {rulesBnf = Map.insertWith (>|<) label newRule oldRules}
     ruleRec label f = rule label (f (nonTerminal label))
 instance (forall x. BackusNaurForm (f x))
   => BackusNaurForm (Joker f a b) where
     rule name = Joker . rule name . runJoker
     ruleRec name = Joker . ruleRec name . dimap Joker runJoker
 instance BackusNaurForm (ReadP a)
-instance (Ord rule, TerminalSymbol token rule)
+instance TerminalSymbol token rule
   => TerminalSymbol token (Bnf rule) where
   terminal = liftBnf0 . terminal
-instance (Ord rule, NonTerminalSymbol rule)
+instance NonTerminalSymbol rule
   => NonTerminalSymbol (Bnf rule) where
   nonTerminal = liftBnf0 . nonTerminal
-instance (Ord rule, Tokenized token rule)
+instance Tokenized token rule
   => Tokenized token (Bnf rule) where
   anyToken = liftBnf0 anyToken
   token = liftBnf0 . token
@@ -219,17 +218,17 @@ instance (Ord rule, Tokenized token rule)
   asIn = liftBnf0 . asIn
   notAsIn = liftBnf0 . notAsIn
   tokenClass = liftBnf0 . tokenClass
-instance (Ord rule, KleeneStarAlgebra rule)
+instance KleeneStarAlgebra rule
   => KleeneStarAlgebra (Bnf rule) where
   starK = liftBnf1 starK
   plusK = liftBnf1 plusK
   optK = liftBnf1 optK
   quantK lo hi = liftBnf1 (quantK lo hi)
-instance (Ord rule, DisjunctiveMonoid rule)
+instance DisjunctiveMonoid rule
   => DisjunctiveMonoid (Bnf rule) where
   falseP = liftBnf0 falseP
   (>|<) = liftBnf2 (>|<)
-instance (Ord rule, Monoid rule) => Monoid (Bnf rule) where
+instance (DisjunctiveMonoid rule, Monoid rule) => Monoid (Bnf rule) where
   mempty = liftBnf0 mempty
-instance (Ord rule, Semigroup rule) => Semigroup (Bnf rule) where
+instance (DisjunctiveMonoid rule, Semigroup rule) => Semigroup (Bnf rule) where
   (<>) = liftBnf2 (<>)

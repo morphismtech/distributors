@@ -26,7 +26,6 @@ import Control.Lens.Extras
 import Control.Lens.Grammar.BackusNaur
 import Control.Lens.Grammar.RegEx
 import Control.Lens.Grammar.Token
-import Data.Foldable
 import qualified Data.IntMap.Strict as IntMap
 import Data.IntMap.Strict (IntMap)
 import qualified Data.IntSet as IntSet
@@ -114,15 +113,12 @@ transducer (Bnf start rules) = Transducer
           , Set.member n nullSet
           )
         )
-      | n <- Map.keys ruleMap
+      | n <- Map.keys rules
       ]
   , transducerStarts = startStates
   }
 
   where
-
-    ruleMap = foldr
-      (\(n, r) -> Map.insertWith (++) n [r]) Map.empty (toList rules)
 
     rexNullable nm = \case
       SeqEmpty -> True
@@ -137,14 +133,10 @@ transducer (Bnf start rules) = Transducer
       Alternate x y zs -> any (rexNullable nm) (x : y : zs)
       Class _ -> False
 
-    ruleNames = Map.keys ruleMap
+    ruleNames = Map.keys rules
 
     iterNull ns =
-      let ns' = Set.fromList
-            [ n
-            | n <- ruleNames
-            , any (rexNullable ns) (Map.findWithDefault [] n ruleMap)
-            ]
+      let ns' = Map.keysSet (Map.filter (rexNullable ns) rules)
       in if ns == ns' then ns else iterNull ns'
 
     nullSet = iterNull Set.empty
@@ -158,16 +150,12 @@ transducer (Bnf start rules) = Transducer
     finalStatesList = [(finalMap Map.! n, EmitNonTerminal n) | n <- ruleNames]
 
     (rulesStatesList, firstsMap, nextIdAfterRules) =
-      foldl' compileRule ([], Map.empty, nextIdAfterFinals) (Map.toList ruleMap)
+      foldl' compileRule ([], Map.empty, nextIdAfterFinals) (Map.toList rules)
       where
-        compileRule (sts, fm, nid) (name, prods) =
+        compileRule (sts, fm, nid) (name, prod) =
           let finalId = finalMap Map.! name
-              (newSts, newFirsts, nid') =
-                foldl' compileProd ([], IntSet.empty, nid) prods
-              compileProd (s, fs, i) prod =
-                let (f, st, i', _) =
-                      thompson prod i (IntSet.singleton finalId)
-                in (s <> st, fs <> f, i')
+              (newFirsts, newSts, nid', _) =
+                thompson prod nid (IntSet.singleton finalId)
           in (sts <> newSts, Map.insert name newFirsts fm, nid')
 
     (startFirsts, startStatesRaw, _, startBypass) =
