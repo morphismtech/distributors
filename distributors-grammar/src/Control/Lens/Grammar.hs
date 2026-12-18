@@ -18,9 +18,9 @@ module Control.Lens.Grammar
     -- * Regular grammar
   , RegGrammar
   , Lexical
-  , RegString (..)
-  , regstringG
-  , regexGrammar
+  , SaratiReg (..)
+  , saratiRegG
+  , saratiRegGrammar
     -- * Context-free grammar
   , Grammar
   , RegBnf (..)
@@ -65,6 +65,7 @@ import Data.Profunctor.Grammar
 import Data.Profunctor.Grammar.Parsector
 import qualified Data.Set as Set
 import Data.String
+import Data.Void (Void)
 import GHC.Exts
 import Numeric (showHex)
 import Prelude hiding (filter)
@@ -193,10 +194,10 @@ because @_SemVer@ is an `Control.Lens.Iso.Iso`.
 | `optional` | `optionalP`   |
 +------------+---------------+
 
-You can generate a t'RegString' from a `RegGrammar`
-with `Control.Lens.Grammar.regstringG`.
+You can generate a t'SaratiReg' from a `RegGrammar`
+with `Control.Lens.Grammar.saratiRegG`.
 
->>> putStringLn (regstringG semverGrammar)
+>>> putStringLn (saratiRegG semverGrammar)
 \p{Nd}+.\p{Nd}+.\p{Nd}+(-(-|\p{Lu}|\p{Ll}|\p{Nd})+(.(-|\p{Lu}|\p{Ll}|\p{Nd})+)*)?(\+(-|\p{Lu}|\p{Ll}|\p{Nd})+(.(-|\p{Lu}|\p{Ll}|\p{Nd})+)*)?
 
 You can also generate parsers and printers.
@@ -229,7 +230,7 @@ coming from the `BackusNaurForm` interface
 * `rule` abstraction,
 * and general recursion.
 
-`Control.Lens.Grammar.regexGrammar` and
+`Control.Lens.Grammar.saratiRegGrammar` and
 `Control.Lens.Grammar.regbnfGrammar` are examples of context-free
 `Grammar`s. Regular expressions are a form of expression algebra.
 Let's see a similar but simpler example,
@@ -548,29 +549,29 @@ newtype SaratiChar = SaratiChar {runSaratiChar :: TokenClass Char}
     , Matching Char
     )
 
-{- | t'RegString's are an embedded domain specific language
-of regular expression strings.
+{- | t'SaratiReg' is an embedded domain specific language for
+Sarati Level 2 regular grammars (without nonterminal references).
 
 Since they are strings, they have a string-like interface.
 
->>> let rex = fromString "ab|c" :: RegString
+>>> let rex = fromString "ab|c" :: SaratiReg
 >>> putStringLn rex
 ab|c
 >>> rex
 "ab|c"
 
-t'RegString's can be generated from `RegGrammar`s
-with `Control.Lens.Grammar.regstringG`.
+t'SaratiReg's can be generated from `RegGrammar`s
+with `Control.Lens.Grammar.saratiRegG`.
 
->>> regstringG (terminal "a" >* terminal "b" >|< terminal "c")
+>>> saratiRegG (terminal "a" >* terminal "b" >|< terminal "c")
 "ab|c"
 
-t'RegString's are actually stored as an algebraic datatype, `RegEx`.
+t'SaratiReg's are stored as an algebraic datatype, `RegEx` @Char@ @Void@.
 
->>> runRegString rex
+>>> runSaratiReg rex
 Alternate (Sequence (Class (TokenClass {oneOfTokens = fromList "a", orTokenTests = fromList []})) (Class (TokenClass {oneOfTokens = fromList "b", orTokenTests = fromList []})) []) (Class (TokenClass {oneOfTokens = fromList "c", orTokenTests = fromList []})) []
 
-t'RegString's are similar to regular expression strings in many other
+t'SaratiReg's are similar to regular expression strings in many other
 programming languages. We can use them to see if a word and pattern
 are `Matching`.
 
@@ -581,17 +582,17 @@ True
 >>> "xyz" =~ rex
 False
 
-Like `RegGrammar`s, t'RegString's can use all the `Lexical` combinators.
+Like `RegGrammar`s, t'SaratiReg's can use all the `Lexical` combinators.
 Unlike `RegGrammar`s, instead of using `Monoidal` and `Alternator` combinators,
-t'RegString's use `Monoid` and `KleeneStarAlgebra` combinators.
+t'SaratiReg's use `Monoid` and `KleeneStarAlgebra` combinators.
 
->>> terminal "a" <> terminal "b" >|< terminal "c" :: RegString
+>>> terminal "a" <> terminal "b" >|< terminal "c" :: SaratiReg
 "ab|c"
->>> mempty :: RegString
+>>> mempty :: SaratiReg
 ""
 
-Since t'RegString's are a `KleeneStarAlgebra`,
-they support Kleene quantifiers.
+Since t'SaratiReg's are a `KleeneStarAlgebra`,
+they support Kleene and counted quantifiers.
 
 >>> starK rex
 "(ab|c)*"
@@ -599,73 +600,75 @@ they support Kleene quantifiers.
 "(ab|c)+"
 >>> optK rex
 "(ab|c)?"
+>>> quantK 2 (Just 4) rex
+"(ab|c){2,4}"
 
-Like other regular expression languages, t'RegString's support
+Like other regular expression languages, t'SaratiReg's support
 character classes.
 
->>> oneOf "abc" :: RegString
+>>> oneOf "abc" :: SaratiReg
 "[abc]"
->>> notOneOf "abc" :: RegString
+>>> notOneOf "abc" :: SaratiReg
 "[^abc]"
 
 The character classes are used for failure, matching no character or string,
 as well as the wildcard, matching any single character.
 
->>> falseP :: RegString
+>>> falseP :: SaratiReg
 "[]"
->>> anyToken :: RegString
+>>> anyToken :: SaratiReg
 "[^]"
 
 Additional forms of character classes test for a character's `GeneralCategory`.
 
->>> asIn LowercaseLetter :: RegString
+>>> asIn LowercaseLetter :: SaratiReg
 "\\p{Ll}"
->>> notAsIn Control :: RegString
+>>> notAsIn Control :: SaratiReg
 "\\P{Cc}"
 
 `KleeneStarAlgebra`s support alternation `>|<`,
 and the `Tokenized` combinators are all negatable.
 However, we'd like to be able to take the
 intersection of character classes as well.
-t'RegString's can combine characters' `tokenClass`es
+t'SaratiReg's can combine characters' `tokenClass`es
 using `BooleanAlgebra` combinators.
 
->>> tokenClass (notOneOf "abc" >&< notOneOf "xyz") :: RegString
+>>> tokenClass (notOneOf "abc" >&< notOneOf "xyz") :: SaratiReg
 "[^abcxyz]"
->>> tokenClass (oneOf "abcxyz" >&< notOneOf "xyz") :: RegString
+>>> tokenClass (oneOf "abcxyz" >&< notOneOf "xyz") :: SaratiReg
 "[abc]"
->>> tokenClass (notOneOf "#$%" >&< notAsIn Control) :: RegString
+>>> tokenClass (notOneOf "#$%" >&< notAsIn Control) :: SaratiReg
 "[^#$%\\P{Cc}]"
->>> tokenClass (allP notAsIn [MathSymbol, Control]) :: RegString
+>>> tokenClass (allP notAsIn [MathSymbol, Control]) :: SaratiReg
 "\\P{Sm|Cc}"
->>> tokenClass (notP (oneOf "xyz")) :: RegString
+>>> tokenClass (notP (oneOf "xyz")) :: SaratiReg
 "[^xyz]"
 
-Ill-formed t'RegString's normalize to failure.
+Ill-formed t'SaratiReg's normalize to failure.
 
->>> fromString ")(" :: RegString
+>>> fromString ")(" :: SaratiReg
 "[]"
 -}
-newtype RegString = RegString {runRegString :: RegEx Char}
+newtype SaratiReg = SaratiReg {runSaratiReg :: RegEx Char Void}
   deriving newtype
     ( Eq, Ord
     , Semigroup, Monoid, DisjunctiveMonoid, KleeneStarAlgebra
     , Tokenized Char
-    , TerminalSymbol Char, NonTerminalSymbol
+    , TerminalSymbol Char
     , Matching String
     )
 
 {- | t'RegBnf's are an embedded domain specific language
 of Backus-Naur forms extended by regular expression strings.
 
-A t'RegBnf' consists of a distinguished t'RegString' "start" rule,
-and a set of named t'RegString' `rule`s.
+A t'RegBnf' consists of a distinguished start expression,
+and a set of named `rule`s over @RegEx Char String@.
 
 >>> putStringLn (rule "baz" (terminal "foo" >|< terminal "bar") :: RegBnf)
 {start} = \q{baz}
 {baz} = foo|bar
 
-Like t'RegString's they have a string-like interface.
+Like t'SaratiReg's they have a string-like interface.
 
 >>> let bnf = fromString "{start} = foo|bar" :: RegBnf
 >>> putStringLn bnf
@@ -681,7 +684,7 @@ with `Control.Lens.Grammar.regbnfG`.
 >>> :type regbnfG regbnfGrammar
 regbnfG regbnfGrammar :: RegBnf
 
-Like t'RegString's, t'RegBnf's can be constructed using
+Like t'SaratiReg's, t'RegBnf's can be constructed using
 `Lexical`, `Monoid` and `KleeneStarAlgebra` combinators.
 But they also support `BackusNaurForm` `rule`s and `ruleRec`s.
 
@@ -692,23 +695,22 @@ But they also support `BackusNaurForm` `rule`s and `ruleRec`s.
 {start} = \q{∞-loop}
 {∞-loop} = \q{∞-loop}
 -}
-newtype RegBnf = RegBnf {runRegBnf :: Bnf RegString}
+newtype RegBnf = RegBnf {runRegBnf :: Bnf (RegEx Char String)}
   deriving newtype
     ( Eq, Ord
     , Semigroup, Monoid, DisjunctiveMonoid, KleeneStarAlgebra
     , Tokenized Char
     , TerminalSymbol Char, NonTerminalSymbol
     , BackusNaurForm
+    , Matching String
     )
-instance Matching String RegBnf where
-  word =~ pattern = word =~ liftBnf1 runRegString (runRegBnf pattern)
 
 makeNestedPrisms ''Bnf
 makeNestedPrisms ''RegEx
 makeNestedPrisms ''CategoryTest
 makeNestedPrisms ''GeneralCategory
 makeNestedPrisms ''SaratiChar
-makeNestedPrisms ''RegString
+makeNestedPrisms ''SaratiReg
 makeNestedPrisms ''RegBnf
 
 {- | `saratiCharGrammar` is a `Grammar` for t'SaratiChar' character classes.
@@ -806,15 +808,74 @@ categoryG = rule "cat" $ orP
   , _NotAssigned >? terminal "Cn"
   ]
 
-{- | `regexGrammar` is a context-free `Grammar` for t'RegString's.
-It can't be a `RegGrammar`, since t'RegString's include parenthesization.
+data Quant
+  = QOpt
+  | QStar
+  | QPlus
+  | QBounds Int (Maybe Int)
+
+quantifierG :: Grammar Char Quant
+quantifierG = rule "quantifier" $ orP
+  [ qOpt >? terminal "?"
+  , qStar >? terminal "*"
+  , qPlus >? terminal "+"
+  , qBounds >? terminal "{" >*
+      (iso toQ fromQ >~ natG >*< optionalP (terminal "," >* optionalP natG))
+    *< terminal "}"
+  ]
+  where
+    natG = rule "nat" $ iso show read >~ someP (oneOf "0123456789")
+    qOpt = prism' (const QOpt) (\case QOpt -> Just (); _ -> Nothing)
+    qStar = prism' (const QStar) (\case QStar -> Just (); _ -> Nothing)
+    qPlus = prism' (const QPlus) (\case QPlus -> Just (); _ -> Nothing)
+    qBounds = prism' (uncurry QBounds)
+      (\case QBounds lo hi -> Just (lo, hi); _ -> Nothing)
+    toQ (lo, Nothing) = (lo, Just Nothing)
+    toQ (lo, Just hi)
+      | lo == hi = (lo, Nothing)
+      | otherwise = (lo, Just (Just hi))
+    fromQ (lo, Nothing) = (lo, Just lo)
+    fromQ (lo, Just Nothing) = (lo, Nothing)
+    fromQ (lo, Just (Just hi)) = (lo, Just hi)
+
+alternativesOf :: RegEx Char rule -> [RegEx Char rule]
+alternativesOf = \case
+  Alternate rex0 rex1 rexes -> concatMap pieces (rex0 : rex1 : rexes)
+  rex -> pieces rex
+  where
+    pieces = \case
+      Class cls -> Class <$> classPieces cls
+      rex -> [rex]
+
+itemsOf :: RegEx Char rule -> [RegEx Char rule]
+itemsOf = \case
+  SeqEmpty -> []
+  Sequence rex0 rex1 rexes -> rex0 : rex1 : rexes
+  rex -> [rex]
+
+splitQuant :: RegEx Char rule -> (RegEx Char rule, Maybe Quant)
+splitQuant = \case
+  KleeneOpt rex -> (rex, Just QOpt)
+  KleeneStar rex -> (rex, Just QStar)
+  KleenePlus rex -> (rex, Just QPlus)
+  KleeneQuant lo hi rex -> (rex, Just (QBounds lo hi))
+  rex -> (rex, Nothing)
+
+applyQuant :: Eq rule => (RegEx Char rule, Maybe Quant) -> RegEx Char rule
+applyQuant (rex, mq) = case mq of
+  Nothing -> rex
+  Just QOpt -> optK rex
+  Just QStar -> starK rex
+  Just QPlus -> plusK rex
+  Just (QBounds lo hi) -> quantK lo hi rex
+
+{- | `saratiRegGrammar` is a context-free `Grammar` for t'SaratiReg's.
+It can't be a `RegGrammar`, since t'SaratiReg's include parenthesization.
 But [balanceBy parentheses](https://en.wikipedia.org/wiki/Dyck_language)
 are a context-free language.
 
->>> putStringLn (regbnfG regexGrammar)
-{start} = \q{regex}
-{alternate} = \q{sequence}(\|\q{sequence})*
-{atom} = \\q\q{nonterminal}|\q{class}|\(\q{regex}\)
+>>> putStringLn (regbnfG saratiRegGrammar)
+{start} = \q{rg}
 {cat} = Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
 {char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Cc}]|\\\q{char-escaped}
 {char-control} = [afnrtv]|x\{([0123456789abcdef]|10|11|12|13|14|15|16|17|18|19|1a|1b|1c|1d|1e|1f|7f|80|81|82|83|84|85|86|87|88|89|8a|8b|8c|8d|8e|8f|90|91|92|93|94|95|96|97|98|99|9a|9b|9c|9d|9e|9f)\}
@@ -823,47 +884,41 @@ are a context-free language.
 {class-category} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
 {class-not-one-of} = \q{class-category}|\[\^\q{char}*\q{class-category}?\]
 {class-one-of} = \q{char}|\[\q{char}*\]
-{expression} = \q{atom}\?|\q{atom}\*|\q{atom}\+|\q{atom}
-{nonterminal} = \{\q{char}*\}
-{regex} = \q{alternate}
-{sequence} = \q{expression}*
+{nat} = [0123456789]+
+{quantifier} = [\*\+\?]|\{\q{nat}(,\q{nat}?)?\}
+{rg} = \q{rg-seq}(\|\q{rg-seq})*
+{rg-atom} = \q{class}|\(\q{rg}\)
+{rg-expr} = \q{rg-atom}\q{quantifier}?
+{rg-seq} = \q{rg-expr}*
 -}
-regexGrammar :: Grammar Char RegString
-regexGrammar = _RegString >~ ruleRec "regex" (\rex ->
+saratiRegGrammar :: Grammar Char SaratiReg
+saratiRegGrammar = _SaratiReg >~ ruleRec "rg" (\rg ->
   let
-    altG = rule "alternate" $
-      iso alternativesOf (foldr1 (>|<) :: [RegEx Char] -> RegEx Char)
-        >~ sepWith "|" (atLeast 1) seqG
-
-    seqG = rule "sequence" $
-      iso itemsOf mconcat >~ manyP exprG
-
-    exprG = rule "expression" $ orP
-      [ _KleeneOpt >? atomG *< terminal "?"
-      , _KleeneStar >? atomG *< terminal "*"
-      , _KleenePlus >? atomG *< terminal "+"
-      , atomG
-      ]
-
-    atomG = rule "atom" $ orP
-      [ _NonTerminal >? terminal "\\q" >* nonterminalG
-      , _Class >? classG
-      , terminal "(" >* rex *< terminal ")"
+    altG = iso alternativesOf (foldr1 (>|<))
+      >~ sepWith "|" (atLeast 1) seqG
+    seqG = rule "rg-seq" $ iso itemsOf mconcat >~ manyP exprG
+    exprG = rule "rg-expr" $
+      iso splitQuant applyQuant >~ atomG >*< optionalP quantifierG
+    atomG = rule "rg-atom" $ orP
+      [ _Class >? classG
+      , terminal "(" >* rg *< terminal ")"
       ]
   in altG)
-  where
-    alternativesOf = \case
-      Alternate rex0 rex1 rexes -> concatMap pieces (rex0 : rex1 : rexes)
-      rex -> pieces rex
 
-    pieces = \case
-      Class cls -> Class <$> classPieces cls
-      rex -> [rex]
-
-    itemsOf = \case
-      SeqEmpty -> []
-      Sequence rex0 rex1 rexes -> rex0 : rex1 : rexes
-      rex -> [rex]
+cfgExprG :: Grammar Char (RegEx Char String)
+cfgExprG = ruleRec "cfg-rhs" (\rhs ->
+  let
+    altG = iso alternativesOf (foldr1 (>|<))
+      >~ sepWith "|" (atLeast 1) seqG
+    seqG = rule "cfg-seq" $ iso itemsOf mconcat >~ manyP exprG
+    exprG = rule "cfg-expr" $
+      iso splitQuant applyQuant >~ atomG >*< optionalP quantifierG
+    atomG = rule "cfg-atom" $ orP
+      [ _NonTerminal >? terminal "\\q" >* nonterminalG
+      , _Class >? classG
+      , terminal "(" >* rhs *< terminal ")"
+      ]
+  in altG)
 
 nonterminalG :: Grammar Char String
 nonterminalG = rule "nonterminal" $
@@ -892,9 +947,11 @@ That means that it can generate a self-hosted definition.
 
 >>> putStringLn (regbnfG regbnfGrammar)
 {start} = \q{regbnf}
-{alternate} = \q{sequence}(\|\q{sequence})*
-{atom} = \\q\q{nonterminal}|\q{class}|\(\q{regex}\)
 {cat} = Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
+{cfg-atom} = \\q\q{nonterminal}|\q{class}|\(\q{cfg-rhs}\)
+{cfg-expr} = \q{cfg-atom}\q{quantifier}?
+{cfg-rhs} = \q{cfg-seq}(\|\q{cfg-seq})*
+{cfg-seq} = \q{cfg-expr}*
 {char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Cc}]|\\\q{char-escaped}
 {char-control} = [afnrtv]|x\{([0123456789abcdef]|10|11|12|13|14|15|16|17|18|19|1a|1b|1c|1d|1e|1f|7f|80|81|82|83|84|85|86|87|88|89|8a|8b|8c|8d|8e|8f|90|91|92|93|94|95|96|97|98|99|9a|9b|9c|9d|9e|9f)\}
 {char-escaped} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-control}
@@ -902,24 +959,23 @@ That means that it can generate a self-hosted definition.
 {class-category} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
 {class-not-one-of} = \q{class-category}|\[\^\q{char}*\q{class-category}?\]
 {class-one-of} = \q{char}|\[\q{char}*\]
-{expression} = \q{atom}\?|\q{atom}\*|\q{atom}\+|\q{atom}
+{nat} = [0123456789]+
 {nonterminal} = \{\q{char}*\}
-{regbnf} = \{start\} = \q{regex}(\n\q{nonterminal} = \q{regex})*
-{regex} = \q{alternate}
-{sequence} = \q{expression}*
+{quantifier} = [\*\+\?]|\{\q{nat}(,\q{nat}?)?\}
+{regbnf} = \{start\} = \q{cfg-rhs}(\n\q{nonterminal} = \q{cfg-rhs})*
 -}
 regbnfGrammar :: Grammar Char RegBnf
 regbnfGrammar = rule "regbnf" $ _RegBnf . _Bnf >~
-  terminal "{start} = " >* regexGrammar >*< (listed ~< manyP
-    (terminal "\n" >* nonterminalG *< terminal " = " >*< regexGrammar))
+  terminal "{start} = " >* cfgExprG >*< (listed ~< manyP
+    (terminal "\n" >* nonterminalG *< terminal " = " >*< cfgExprG))
 
 
-{- | `regstringG` generates a t'RegString' from a regular grammar.
+{- | `saratiRegG` generates a t'SaratiReg' from a regular grammar.
 Since context-free `Grammar`s and `CtxGrammar`s aren't necessarily regular,
-the type system will prevent `regstringG` from being applied to them.
+the type system will prevent `saratiRegG` from being applied to them.
 -}
-regstringG :: RegGrammar Char a -> RegString
-regstringG rex = runGrammor rex
+saratiRegG :: RegGrammar Char a -> SaratiReg
+saratiRegG rex = runGrammor rex
 
 {- | `regbnfG` generates a t'RegBnf' from a context-free `Grammar`.
 Since `CtxGrammar`s aren't context-free,
@@ -931,7 +987,7 @@ regbnfG bnf = runGrammor bnf
 
 {- | Compile a `Grammar` into a t'Transducer'.
 
->>> let regexMachine = transducerG @Char regexGrammar
+>>> let regexMachine = transducerG @Char saratiRegGrammar
 
 A transducer is a form of finite state machine,
 usable as an intermediary for further generators like
@@ -946,7 +1002,7 @@ usable as an intermediary for further generators like
 >>> import System.Random
 >>> let gen = mkStdGen 69
 >>> evalState (take 15 <$> regexLang) gen
-["","\776269","|","\450350\249908","\770923*","\1008821+","\318904?","\845807|","()","[]","\\^","\\r","|\199942","||","\888694\310055\919052"]
+["","\776269","|","\450350\249908","\770923?","\1026934|","()","[]","\\^","\\r","|\199942","||","\888694\310055\919052","\561306\49903?","\94503\874056|"]
 
 >>> import Data.Tree (drawForest)
 
@@ -1156,7 +1212,7 @@ monadG
 monadG joker = runJoker joker
 
 {- | `putStringLn` is a utility that generalizes `putStrLn`
-to string-like interfaces such as t'SaratiChar', t'RegString' and t'RegBnf'.
+to string-like interfaces such as t'SaratiChar', t'SaratiReg' and t'RegBnf'.
 -}
 putStringLn :: (IsList string, Item string ~ Char) => string -> IO ()
 putStringLn = putStrLn . toList
@@ -1181,25 +1237,25 @@ instance Show SaratiChar where
 instance Read SaratiChar where
   readsPrec = readsGrammar saratiCharGrammar
 
-instance IsList RegString where
-  type Item RegString = Char
+instance IsList SaratiReg where
+  type Item SaratiReg = Char
   fromList
     = fromMaybe falseP
     . listToMaybe
     . mapMaybe prsF
-    . readP_to_S (readG regexGrammar)
+    . readP_to_S (readG saratiRegGrammar)
     where
       prsF (rex,"") = Just rex
       prsF _ = Nothing
   toList
     = maybe "[]" ($ "")
-    . printP regexGrammar
-instance IsString RegString where
+    . printP saratiRegGrammar
+instance IsString SaratiReg where
   fromString = fromList
-instance Show RegString where
+instance Show SaratiReg where
   showsPrec precision = showsPrec precision . toList
-instance Read RegString where
-  readsPrec = readsGrammar regexGrammar
+instance Read SaratiReg where
+  readsPrec = readsGrammar saratiRegGrammar
 instance IsList RegBnf where
   type Item RegBnf = Char
   fromList

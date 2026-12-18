@@ -24,7 +24,7 @@ import Properties.Varifocal
 
 main :: IO ()
 main = hspec $ do
-  describe "regexGrammar" $ testCfg False regexExamples regexGrammar
+  describe "saratiRegGrammar" $ testCfg False regexExamples saratiRegGrammar
   describe "semverGrammar" $ testCfg True semverExamples semverGrammar
   describe "semverCtxGrammar" $ testCsg True semverExamples semverCtxGrammar
   describe "arithGrammar" $ testCfg True arithExamples arithGrammar

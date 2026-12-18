@@ -8,6 +8,7 @@ import Data.Char (isControl)
 import Data.Foldable (for_)
 import Data.List (inits, tails)
 import Data.String (fromString)
+import Data.Void (Void)
 import GHC.Exts (fromList, toList)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSize, modifyMaxSuccess, prop)
@@ -40,12 +41,12 @@ instance Arbitrary (TokenClass Char) where
         , (1, notP <$> go (n - 1))
         ]
 
-instance Arbitrary (RegEx Char) where
+instance Arbitrary (RegEx Char Void) where
   arbitrary = sized go
     where
       go 0 = frequency
-        [ (1, pure (falseP :: RegEx Char))
-        , (1, pure (mempty :: RegEx Char))
+        [ (1, pure (falseP :: RegEx Char Void))
+        , (1, pure (mempty :: RegEx Char Void))
         , (6, tokenClass <$> (arbitrary :: Gen (TokenClass Char)))
         ]
       go n = frequency
@@ -55,11 +56,15 @@ instance Arbitrary (RegEx Char) where
         , (1, starK <$> go (n - 1))
         , (1, plusK <$> go (n - 1))
         , (1, optK <$> go (n - 1))
+        , (1, do
+            lo <- choose (0, 3)
+            hi <- elements [Nothing, Just lo, Just (lo + 1), Just (lo + 2)]
+            quantK lo hi <$> go (n - 1))
         ]
 
 -- | Regular expressions over two tokens, so that items repeat,
 -- & sequences often begin with nullable items.
-twoTokenRegEx :: Gen (RegEx Char)
+twoTokenRegEx :: Gen (RegEx Char String)
 twoTokenRegEx = sized go
   where
     go 0 = elements [token 'a', token 'b']
@@ -70,6 +75,10 @@ twoTokenRegEx = sized go
       , (2, starK <$> go (n `div` 2))
       , (1, plusK <$> go (n `div` 2))
       , (2, optK <$> go (n `div` 2))
+      , (1, do
+          lo <- choose (0, 3)
+          hi <- elements [Nothing, Just lo, Just (lo + 1), Just (lo + 2)]
+          quantK lo hi <$> go (n `div` 2))
       ]
 
 -- | Patterns whose derivatives solve equations of their rules.
@@ -93,77 +102,97 @@ kleeneProperties :: Spec
 kleeneProperties = do
   -- Small regular expressions, since `readG` backtracks exponentially.
   describe "Read & Show, as of strings" $ modifyMaxSize (const 8) $ do
-    prop "read . show = id for RegString" $ \(x :: RegEx Char) ->
-      let r = reparsed (RegString x) in read (show r) === r
-    prop "reads a RegString within a list & a Maybe" $ \(x :: RegEx Char) ->
-      let r = reparsed (RegString x)
+    prop "read . show = id for SaratiReg" $ \(x :: RegEx Char Void) ->
+      let r = reparsed (SaratiReg x) in read (show r) === r
+    prop "reads a SaratiReg within a list & a Maybe" $ \(x :: RegEx Char Void) ->
+      let r = reparsed (SaratiReg x)
       in read (show [r, r]) === [r, r] .&&. read (show (Just r)) === Just r
-    prop "reads a RegString, leaving the rest" $ \(x :: RegEx Char) ->
-      let r = reparsed (RegString x)
+    prop "reads a SaratiReg, leaving the rest" $ \(x :: RegEx Char Void) ->
+      let r = reparsed (SaratiReg x)
       in reads (show r <> " rest") === [(r, " rest")]
     it "read . show = id for RegBnf" $ do
       let bnf = fromString "{start} = \\q{a}|b*\n{a} = a" :: RegBnf
       read (show bnf) `shouldBe` bnf
       read (show [bnf]) `shouldBe` [bnf]
-  describe "RegString escapes control characters" $ do
+  describe "SaratiReg escapes control characters" $ do
     let
       controls = [c | c <- ['\NUL' .. '\x9F'], isControl c]
       followers = ['A' .. 'Z'] <> ['a' .. 'z'] <> ['0' .. '9'] <> "{}"
     it "by letter if common, & otherwise in hex" $
-      toList (RegString (terminal "\t\n\x88")) `shouldBe` "\\t\\n\\x{88}"
+      toList (SaratiReg (terminal "\t\n\x88")) `shouldBe` "\\t\\n\\x{88}"
     it "reads common ones in hex too" $
-      fromString "\\x{9}\\x{a}" `shouldBe` RegString (terminal "\t\n")
+      fromString "\\x{9}\\x{a}" `shouldBe` SaratiReg (terminal "\t\n")
     it "round trip, alone & before letters, digits & braces" $
       for_ controls $ \c -> for_ ("" : map pure followers) $ \rest ->
-        let r = RegString (terminal (c : rest)) in reparsed r `shouldBe` r
+        let r = SaratiReg (terminal (c : rest)) in reparsed r `shouldBe` r
   describe "KleeneStarAlgebra" $ do
-    prop "starK x = optK (plusK x)" $ \(x :: RegEx Char) ->
+    prop "starK x = optK (plusK x)" $ \(x :: RegEx Char Void) ->
       starK x == optK (plusK x)
-    prop "plusK x = x <> starK x" $ \(x :: RegEx Char) ->
+    prop "plusK x = x <> starK x" $ \(x :: RegEx Char Void) ->
       plusK x == x <> starK x
-    prop "optK x = mempty >|< x" $ \(x :: RegEx Char) ->
+    prop "optK x = mempty >|< x" $ \(x :: RegEx Char Void) ->
       optK x == (mempty >|< x)
-    prop "x >|< x = x" $ \(x :: RegEx Char) ->
+    prop "quantK 0 Nothing = starK" $ \(x :: RegEx Char Void) ->
+      quantK 0 Nothing x === starK x
+    prop "quantK 1 Nothing = plusK" $ \(x :: RegEx Char Void) ->
+      quantK 1 Nothing x === plusK x
+    prop "quantK 0 (Just 1) = optK" $ \(x :: RegEx Char Void) ->
+      quantK 0 (Just 1) x === optK x
+    prop "quantK 0 (Just 0) = mempty" $ \(x :: RegEx Char Void) ->
+      quantK 0 (Just 0) x === mempty
+    prop "quantK 1 (Just 1) = id" $ \(x :: RegEx Char Void) ->
+      quantK 1 (Just 1) x === x
+    prop "quantK lo (Just hi) = falseP when lo > hi" $
+      \(x :: RegEx Char Void) ->
+        forAll (choose (1, 5)) $ \lo ->
+          forAll (choose (0, lo - 1)) $ \hi ->
+            quantK lo (Just hi) x === falseP
+    prop "x >|< x = x" $ \(x :: RegEx Char Void) ->
       (x >|< x) == x
-    prop "falseP >|< x = x" $ \(x :: RegEx Char) ->
+    prop "falseP >|< x = x" $ \(x :: RegEx Char Void) ->
       (falseP >|< x) == x
-    prop "x >|< falseP = x" $ \(x :: RegEx Char) ->
+    prop "x >|< falseP = x" $ \(x :: RegEx Char Void) ->
       (x >|< falseP) == x
-    prop "x >|< mempty = optK x" $ \(x :: RegEx Char) ->
+    prop "x >|< mempty = optK x" $ \(x :: RegEx Char Void) ->
       (x >|< mempty) == optK x
-    prop "falseP <> x = falseP" $ \(x :: RegEx Char) ->
+    prop "falseP <> x = falseP" $ \(x :: RegEx Char Void) ->
       (falseP <> x) == falseP
-    prop "x <> falseP = falseP" $ \(x :: RegEx Char) ->
+    prop "x <> falseP = falseP" $ \(x :: RegEx Char Void) ->
       (x <> falseP) == falseP
-    prop "mempty <> x = x" $ \(x :: RegEx Char) ->
+    prop "mempty <> x = x" $ \(x :: RegEx Char Void) ->
       (mempty <> x) == x
-    prop "x <> mempty = x" $ \(x :: RegEx Char) ->
+    prop "x <> mempty = x" $ \(x :: RegEx Char Void) ->
       (x <> mempty) == x
-    prop "(x <> y) <> z = x <> (y <> z)" $ \(x :: RegEx Char) y z ->
+    prop "(x <> y) <> z = x <> (y <> z)" $ \(x :: RegEx Char Void) y z ->
       (x <> y) <> z === x <> (y <> z)
-    prop "(x >|< y) >|< z = x >|< (y >|< z)" $ \(x :: RegEx Char) y z ->
+    prop "(x >|< y) >|< z = x >|< (y >|< z)" $ \(x :: RegEx Char Void) y z ->
       ((x >|< y) >|< z) === (x >|< (y >|< z))
     prop "TokenClass: (x >|< y) >|< z = x >|< (y >|< z)" $
       \(x :: TokenClass Char) y z ->
         ((x >|< y) >|< z) === (x >|< (y >|< z))
   describe "Prismoids act on KleeneStarAlgebras, by Grammor" $ do
-    let grammor = Grammor :: RegEx Char -> Grammor (RegEx Char) Char Char
-    prop "mapPrismoid (atLeast 1) (Grammor x) = Grammor (plusK x)" $ \(x :: RegEx Char) ->
+    let grammor = Grammor :: RegEx Char Void -> Grammor (RegEx Char Void) Char Char
+    prop "mapPrismoid (atLeast 1) (Grammor x) = Grammor (plusK x)" $ \(x :: RegEx Char Void) ->
       runGrammor (mapPrismoid (atLeast 1) (grammor x)) == plusK x
-    prop "mapPrismoid several (Grammor x) = Grammor (starK x)" $ \(x :: RegEx Char) ->
+    prop "mapPrismoid several (Grammor x) = Grammor (starK x)" $ \(x :: RegEx Char Void) ->
       runGrammor (mapPrismoid several (grammor x)) == starK x
-    prop "mapPrismoid (opted def) (Grammor x) = Grammor (optK x)" $ \(x :: RegEx Char) ->
+    prop "mapPrismoid (opted def) (Grammor x) = Grammor (optK x)" $ \(x :: RegEx Char Void) ->
       runGrammor (mapPrismoid (opted (only 'a')) (grammor x)) == optK x
+    prop "mapPrismoid (quantified lo hi) (Grammor x) = Grammor (quantK lo hi x)" $
+      \(x :: RegEx Char Void) ->
+        forAll (choose (0, 4)) $ \lo ->
+          forAll (elements [Nothing, Just 0, Just 2, Just 4]) $ \hi ->
+            runGrammor (mapPrismoid (quantified lo hi) (grammor x)) === quantK lo hi x
   describe "manyTillP & sepBy at Grammor" $ do
-    prop "sepBy sep (several . several) is finite at Grammor" $ \(x :: RegEx Char) ->
-      let sep = Grammor (token ',') :: Grammor (RegEx Char) () ()
-          r = runGrammor (sepBy sep (several . several) (Grammor x :: Grammor (RegEx Char) Char Char))
+    prop "sepBy sep (several . several) is finite at Grammor" $ \(x :: RegEx Char Void) ->
+      let sep = Grammor (token ',') :: Grammor (RegEx Char Void) () ()
+          r = runGrammor (sepBy sep (several . several) (Grammor x :: Grammor (RegEx Char Void) Char Char))
       in r == r
-    prop "mapPrismoid skippedMany x = starK x, by Grammor" $ \(x :: RegEx Char) ->
-      runGrammor (mapPrismoid skippedMany (Grammor x :: Grammor (RegEx Char) Char Char) :: Grammor (RegEx Char) () ())
+    prop "mapPrismoid skippedMany x = starK x, by Grammor" $ \(x :: RegEx Char Void) ->
+      runGrammor (mapPrismoid skippedMany (Grammor x :: Grammor (RegEx Char Void) Char Char) :: Grammor (RegEx Char Void) () ())
         == starK x
-    prop "manyTillP x y = starK x <> y, by Grammor" $ \(x :: RegEx Char) y ->
-      runGrammor (manyTillP (Grammor x) (Grammor y) :: Grammor (RegEx Char) [()] [()])
+    prop "manyTillP x y = starK x <> y, by Grammor" $ \(x :: RegEx Char Void) y ->
+      runGrammor (manyTillP (Grammor x) (Grammor y) :: Grammor (RegEx Char Void) [()] [()])
         == starK x <> y
   describe "Counted Prismoids & skippedOptional print & parse, by Printor & Parsor" $
     modifyMaxSize (const 8) $ do
@@ -194,33 +223,33 @@ kleeneProperties = do
         parseP (mapPrismoid skippedOptional comma') "x" `shouldBe` Just ((), "x")
   describe "Tokenized" $ do
     it "falseP = tokenClass falseP" $
-      (falseP :: RegEx Char) `shouldBe` tokenClass falseP
+      (falseP :: RegEx Char Void) `shouldBe` tokenClass falseP
     prop "tokenClass x >|< tokenClass y = tokenClass (x >|< y)" $
       \(x :: TokenClass Char) (y :: TokenClass Char) ->
-        ((tokenClass x :: RegEx Char) >|< tokenClass y)
+        ((tokenClass x :: RegEx Char Void) >|< tokenClass y)
           == tokenClass (x >|< y)
   describe "Tokenized RegEx" $ do
     it "anyToken = tokenClass anyToken" $
-      (anyToken :: RegEx Char) `shouldBe` tokenClass anyToken
+      (anyToken :: RegEx Char Void) `shouldBe` tokenClass anyToken
     prop "token c = tokenClass (token c)" $
       \(c :: Char) ->
-        (token c :: RegEx Char) == tokenClass (token c)
+        (token c :: RegEx Char Void) == tokenClass (token c)
     prop "oneOf cs = tokenClass (oneOf cs)" $
       \(cs :: [Char]) ->
-        (oneOf cs :: RegEx Char) == tokenClass (oneOf cs)
+        (oneOf cs :: RegEx Char Void) == tokenClass (oneOf cs)
     prop "notOneOf cs = tokenClass (notOneOf cs)" $
       \(cs :: [Char]) ->
-        (notOneOf cs :: RegEx Char) == tokenClass (notOneOf cs)
+        (notOneOf cs :: RegEx Char Void) == tokenClass (notOneOf cs)
     prop "asIn cat = tokenClass (asIn cat)" $
       \(cat :: GeneralCategory) ->
-        (asIn cat :: RegEx Char) == tokenClass (asIn cat)
+        (asIn cat :: RegEx Char Void) == tokenClass (asIn cat)
     prop "notAsIn cat = tokenClass (notAsIn cat)" $
       \(cat :: GeneralCategory) ->
-        (notAsIn cat :: RegEx Char) == tokenClass (notAsIn cat)
+        (notAsIn cat :: RegEx Char Void) == tokenClass (notAsIn cat)
     it "matching agrees with lifted Bnf on examples" $ do
       let
         cases =
-          [ ("", mempty :: RegEx Char)
+          [ ("", mempty :: RegEx Char String)
           , ("a", token 'a')
           , ("b", token 'a')
           , ("ab", token 'a' <> token 'b')
@@ -234,12 +263,15 @@ kleeneProperties = do
           , ("a", notAsIn UppercaseLetter)
           , ("abbb", token 'a' <> starK (token 'b'))
           , ("cat", terminal "cat" >|< terminal "dog")
+          , ("aa", quantK 2 (Just 3) (token 'a'))
+          , ("aaa", quantK 2 (Just 3) (token 'a'))
+          , ("aaaa", quantK 2 (Just 3) (token 'a'))
           ]
       for_ cases $ \(word, rex) ->
         (word =~ rex) `shouldBe` (word =~ liftBnf0 rex)
   describe "diffB, the Brzozowski derivative" $ do
     it "a?b by b matches the empty word, not a" $ do
-      let aOptB = liftBnf0 (optK (token 'a') <> token 'b' :: RegEx Char)
+      let aOptB = liftBnf0 (optK (token 'a') <> token 'b' :: RegEx Char String)
       ("" =~ diffB "b" aOptB) `shouldBe` True
       ("a" =~ diffB "b" aOptB) `shouldBe` False
     modifyMaxSize (const 6) $ modifyMaxSuccess (const 500) $
@@ -253,7 +285,7 @@ kleeneProperties = do
     describe "matches suffixes as the pattern matches words" $
       for_ derivativePatterns $ \pattern -> it (show pattern) $
         once $ within 5000000 $
-          let bnf = liftBnf1 runRegString (runRegBnf (fromString pattern))
+          let bnf = runRegBnf (fromString pattern)
           in conjoin
             [ counterexample (show (prefix, suffix))
                 ((suffix =~ diffB prefix bnf) === (word =~ bnf))
@@ -305,8 +337,8 @@ kleeneProperties = do
           , (c =~ notP (sx >|< sy)) === (c =~ (notP sx >&< notP sy))
           ]
 
--- | A `RegString` as its printed text parses, which `read` reads.
-reparsed :: RegString -> RegString
+-- | A `SaratiReg` as its printed text parses, which `read` reads.
+reparsed :: SaratiReg -> SaratiReg
 reparsed = fromList . toList
 
 

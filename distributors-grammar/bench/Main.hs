@@ -165,7 +165,7 @@ examples =
 -- | Building static grammars, as regular expressions & Backus-Naur forms.
 statics :: Benchmark
 statics = bgroup "static"
-  [ bench "regstring sepBy" $ whnf (length . show . regstringG) (sepBy commaG several digitG)
+  [ bench "saratiReg sepBy" $ whnf (length . show . saratiRegG) (sepBy commaG several digitG)
   , bench "regbnf json" $ whnf (length . show . regbnfG) jsonGrammar
   , bench "regbnf expr" $ whnf (length . show . regbnfG) exprGrammar
   ]

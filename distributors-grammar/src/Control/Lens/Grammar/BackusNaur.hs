@@ -124,7 +124,7 @@ See Might, Darais & Spiewak, [Parsing With Derivatives]
 -}
 diffB
   :: (Categorized token, HasTrie token, Show token)
-  => [token] -> Bnf (RegEx token) -> Bnf (RegEx token)
+  => [token] -> Bnf (RegEx token String) -> Bnf (RegEx token String)
 diffB w (Bnf start rules) = Bnf l (rules <> Set.fromList derived)
   where
     -- (matches? w L), short of its final (δ L)
@@ -142,6 +142,8 @@ diffB w (Bnf start rules) = Bnf l (rules <> Set.fromList derived)
       KleeneStar l1 -> d c l1 <> starK l1
       KleeneOpt l1 -> d c l1
       KleenePlus l1 -> d c l1 <> starK l1
+      KleeneQuant lo hi l1 ->
+        d c l1 <> quantK (max 0 (lo - 1)) (subtract 1 <$> hi) l1
       NonTerminal name -> nonTerminal (named c name)
     -- (define/fix (δ L) #:bottom #f)
     δ = memo $ \l1 ->
@@ -170,7 +172,7 @@ diffB w (Bnf start rules) = Bnf l (rules <> Set.fromList derived)
       , l1 <- ruleOf name ]
 
 -- (δ L), given the names of rules which are nullable.
-nullable :: Set String -> RegEx token -> Bool
+nullable :: Set String -> RegEx token String -> Bool
 nullable names = \case
   SeqEmpty -> True
   Alternate l1 l2 ls -> any (nullable names) (l1 : l2 : ls)
@@ -179,17 +181,13 @@ nullable names = \case
   Sequence l1 l2 ls -> all (nullable names) (l1 : l2 : ls)
   KleeneOpt _ -> True
   KleenePlus l1 -> nullable names l1
+  KleeneQuant lo hi l1
+    | maybe False (lo >) hi -> False
+    | otherwise -> lo <= 0 || nullable names l1
   NonTerminal name -> Set.member name names
 
-nonTerminals :: RegEx token -> Set String
-nonTerminals = \case
-  NonTerminal name -> Set.singleton name
-  Sequence l1 l2 ls -> foldMap nonTerminals (l1 : l2 : ls)
-  KleeneStar l1 -> nonTerminals l1
-  KleeneOpt l1 -> nonTerminals l1
-  KleenePlus l1 -> nonTerminals l1
-  Alternate l1 l2 ls -> foldMap nonTerminals (l1 : l2 : ls)
-  _ -> Set.empty
+nonTerminals :: RegEx token String -> Set String
+nonTerminals = foldMap Set.singleton
 
 -- The least fixpoint of a monotone function above a value.
 fixpoint :: Eq a => (a -> a) -> a -> a
@@ -226,6 +224,7 @@ instance (Ord rule, KleeneStarAlgebra rule)
   starK = liftBnf1 starK
   plusK = liftBnf1 plusK
   optK = liftBnf1 optK
+  quantK lo hi = liftBnf1 (quantK lo hi)
 instance (Ord rule, DisjunctiveMonoid rule)
   => DisjunctiveMonoid (Bnf rule) where
   falseP = liftBnf0 falseP

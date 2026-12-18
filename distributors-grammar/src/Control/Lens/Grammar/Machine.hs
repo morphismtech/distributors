@@ -37,6 +37,7 @@ import Data.Monoid.Disjunctive
 import qualified Data.Set as Set
 import Data.Set (Set)
 import Data.Tree (Tree (..))
+import Data.Void (Void, absurd)
 
 -- | Does a word match a pattern?
 class Matching word pattern | pattern -> word where
@@ -52,11 +53,14 @@ instance Categorized token
       where
         (n, chart) = prefixGen et word
 instance Categorized token
-  => Matching [token] (Bnf (RegEx token)) where
+  => Matching [token] (Bnf (RegEx token String)) where
     word =~ bnf = word =~ transducer bnf
 instance Categorized token
-  => Matching [token] (RegEx token) where
+  => Matching [token] (RegEx token String) where
     word =~ pattern = word =~ liftBnf0 pattern
+instance Categorized token
+  => Matching [token] (RegEx token Void) where
+    word =~ pattern = word =~ liftBnf0 (fmap (absurd @String) pattern)
 instance Matching s (APrism s t a b) where
   word =~ pattern = is pattern word
 
@@ -101,7 +105,7 @@ A transducer is a form of finite state machine
 that can be run in various ways like
 `=~`, `expectNext`, `languageSample`, `parseForest` & `unreachableRules`.
 -}
-transducer :: Bnf (RegEx token) -> Transducer token
+transducer :: Bnf (RegEx token String) -> Transducer token
 transducer (Bnf start rules) = Transducer
   { transducerRelations = IntMap.fromList allStates
   , transducerRules = Map.fromList
@@ -127,6 +131,9 @@ transducer (Bnf start rules) = Transducer
       KleeneStar _ -> True
       KleeneOpt _ -> True
       KleenePlus x -> rexNullable nm x
+      KleeneQuant lo hi x
+        | maybe False (lo >) hi -> False
+        | otherwise -> lo <= 0 || rexNullable nm x
       Alternate x y zs -> any (rexNullable nm) (x : y : zs)
       Class _ -> False
 
@@ -211,6 +218,21 @@ transducer (Bnf start rules) = Transducer
             (firsts, states, nextId', bypass) = thompson rex0 nextId (firsts <> dests)
           in
             (firsts, states, nextId', bypass)
+        KleeneQuant lo hi rex0
+          | lo < 0 -> thompson (KleeneQuant 0 hi rex0) nextId dests
+          | maybe False (lo >) hi -> (IntSet.empty, [], nextId, False)
+          | otherwise ->
+              let
+                consSeq x SeqEmpty = x
+                consSeq x (Sequence y z zs) = Sequence x y (z : zs)
+                consSeq x y = Sequence x y []
+                rest = case hi of
+                  Nothing -> KleeneStar rex0
+                  Just m ->
+                    foldr (\_ acc -> KleeneOpt (consSeq rex0 acc)) SeqEmpty
+                      [1 .. m - lo]
+                expanded = foldr (\_ acc -> consSeq rex0 acc) rest [1 .. lo]
+              in thompson expanded nextId dests
         Class cls@(TokenClass xs ts)
           | Set.null xs && Set.null ts -> (IntSet.empty, [], nextId, False)
           | otherwise ->

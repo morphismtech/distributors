@@ -4,7 +4,7 @@ module Examples.RegString
 
 import Control.Lens.Grammar
 
-regexExamples :: [(RegString, String)]
+regexExamples :: [(SaratiReg, String)]
 regexExamples =
   [ (terminal "abc123etc.", "abc123etc.")
   , (terminal "x" <> terminal "y", "xy")
@@ -19,10 +19,13 @@ regexExamples =
   , (notOneOf "abc", "[^abc]")
   , (asIn UppercaseLetter, "\\p{Lu}")
   , (notAsIn LowercaseLetter, "\\P{Ll}")
-  , (nonTerminal "rule-name", "\\q{rule-name}")
+  , (quantK 2 (Just 2) (terminal "x"), "x{2}")
+  , (quantK 2 Nothing (terminal "x"), "x{2,}")
+  , (quantK 2 (Just 4) (terminal "x"), "x{2,4}")
+  , (quantK 0 (Just 3) (terminal "ab"), "(ab){0,3}")
+  , (starK (plusK (terminal "a")), "(a+)*")
   , (terminal "", "")
   , (optK (terminal "abc"), "(abc)?")
-  , (optK (terminal "abc") <> nonTerminal "xyz", "(abc)?\\q{xyz}")
 
   -- Boolean OR (>|<) operations
   , (tokenClass (oneOf "abc" >|< oneOf "xyz"), "[abcxyz]")
