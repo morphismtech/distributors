@@ -36,7 +36,7 @@ import Data.Monoid.Disjunctive
 import qualified Data.Set as Set
 import Data.Set (Set)
 import Data.Tree (Tree (..))
-import Data.Void (Void, absurd)
+import Data.Void (Void, vacuous)
 
 -- | Does a word match a pattern?
 class Matching word pattern | pattern -> word where
@@ -59,7 +59,7 @@ instance Categorized token
     word =~ pattern = word =~ liftBnf0 pattern
 instance Categorized token
   => Matching [token] (RegEx token Void) where
-    word =~ pattern = word =~ liftBnf0 (fmap (absurd @String) pattern)
+    word =~ pattern = word =~ liftBnf0 (vacuous @_ @String pattern)
 instance Matching s (APrism s t a b) where
   word =~ pattern = is pattern word
 
