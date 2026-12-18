@@ -263,9 +263,9 @@ The complete syntax of SaratiChar, expressed in Sarati itself:
 {char-special} = [afnrtv]|x\{\q{hex-code}\}
 {class-atom} = \q{char}|\[\q{char}*\]|\[\^\q{char}*\q{class-cat}?\]|\q{class-cat}
 {class-cat} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
-{hex} = [0123456789abcdefABCDEF]
+{hex} = [0123456789ABCDEFabcdef]
 {hex-code} = 0+\q{hex-nz}?|\q{hex-nz}
-{hex-nz} = 1(0\q{hex}{0,4}|[123456789abcdefABCDEF]\q{hex}{0,3})?|[23456789abcdefABCDEF]\q{hex}{0,4}
+{hex-nz} = 1(0\q{hex}{0,4}|[123456789ABCDEFabcdef]\q{hex}{0,3})?|[23456789ABCDEFabcdef]\q{hex}{0,4}
 ```
 
 ---
@@ -362,9 +362,9 @@ Extending the rules of §3.2, the complete syntax of SaratiReg:
 {char-special} = [afnrtv]|x\{\q{hex-code}\}
 {class-atom} = \q{char}|\[\q{char}*\]|\[\^\q{char}*\q{class-cat}?\]|\q{class-cat}
 {class-cat} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
-{hex} = [0123456789abcdefABCDEF]
+{hex} = [0123456789ABCDEFabcdef]
 {hex-code} = 0+\q{hex-nz}?|\q{hex-nz}
-{hex-nz} = 1(0\q{hex}{0,4}|[123456789abcdefABCDEF]\q{hex}{0,3})?|[23456789abcdefABCDEF]\q{hex}{0,4}
+{hex-nz} = 1(0\q{hex}{0,4}|[123456789ABCDEFabcdef]\q{hex}{0,3})?|[23456789ABCDEFabcdef]\q{hex}{0,4}
 {nat} = [0123456789]+
 {quantifier} = [\*\+\?]|\{\q{nat}(,\q{nat}?)?\}
 {rg} = \q{rg-seq}(\|\q{rg-seq})*
@@ -465,9 +465,9 @@ conforming Sarati document:
 {char-special} = [afnrtv]|x\{\q{hex-code}\}
 {class-atom} = \q{char}|\[\q{char}*\]|\[\^\q{char}*\q{class-cat}?\]|\q{class-cat}
 {class-cat} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
-{hex} = [0123456789abcdefABCDEF]
+{hex} = [0123456789ABCDEFabcdef]
 {hex-code} = 0+\q{hex-nz}?|\q{hex-nz}
-{hex-nz} = 1(0\q{hex}{0,4}|[123456789abcdefABCDEF]\q{hex}{0,3})?|[23456789abcdefABCDEF]\q{hex}{0,4}
+{hex-nz} = 1(0\q{hex}{0,4}|[123456789ABCDEFabcdef]\q{hex}{0,3})?|[23456789ABCDEFabcdef]\q{hex}{0,4}
 {nat} = [0123456789]+
 {quantifier} = [\*\+\?]|\{\q{nat}(,\q{nat}?)?\}
 {rule-def} = \q{rule-name} = \q{cfg-rhs}

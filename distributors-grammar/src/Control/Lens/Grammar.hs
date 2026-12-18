@@ -52,7 +52,7 @@ import Control.Lens.Grammar.RegEx
 import Control.Lens.Grammar.Token
 import Control.Lens.Grammar.Symbol
 import Data.Bifunctor.Joker
-import Data.Char (ord)
+import Data.Char (chr, digitToInt, ord)
 import qualified Data.Map.Strict as Map
 import Data.Maybe hiding (mapMaybe)
 import Data.Monoid
@@ -280,7 +280,7 @@ arithGrammar = ruleRec "arith" sumG
 We can generate grammar strings, printers and parsers from @arithGrammar@.
 
 >>> putStringLn (saratiG arithGrammar)
-{start} = \q{arith}
+\q{arith}
 {arith} = \q{sum}
 {factor} = \q{number}|\(\q{arith}\)
 {number} = \p{Nd}+
@@ -667,16 +667,16 @@ A t'Sarati' consists of a distinguished start expression,
 and a map of named `rule`s over @RegEx Char String@.
 
 >>> putStringLn (rule "baz" (terminal "foo" >|< terminal "bar") :: Sarati)
-{start} = \q{baz}
+\q{baz}
 {baz} = foo|bar
 
 Like t'SaratiReg's they have a string-like interface.
 
->>> let bnf = fromString "{start} = foo|bar" :: Sarati
+>>> let bnf = fromString "foo|bar" :: Sarati
 >>> putStringLn bnf
-{start} = foo|bar
+foo|bar
 >>> bnf
-"{start} = foo|bar"
+"foo|bar"
 >>> :type toList bnf
 toList bnf :: [Char]
 
@@ -691,10 +691,10 @@ Like t'SaratiReg's, t'Sarati' can be constructed using
 But they also support `BackusNaurForm` `rule`s and `ruleRec`s.
 
 >>> putStringLn (rule "baz" (bnf >|< terminal "baz"))
-{start} = \q{baz}
+\q{baz}
 {baz} = foo|bar|baz
 >>> putStringLn (ruleRec "∞-loop" (\x -> x) :: Sarati)
-{start} = \q{∞-loop}
+\q{∞-loop}
 {∞-loop} = \q{∞-loop}
 -}
 newtype Sarati = Sarati {runSarati :: Bnf (RegEx Char String)}
@@ -718,16 +718,19 @@ makeNestedPrisms ''Sarati
 {- | `saratiCharGrammar` is a `Grammar` for t'SaratiChar' character classes.
 
 >>> putStringLn (saratiG saratiCharGrammar)
-{start} = \q{cc}
+\q{cc}
 {cat} = Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
 {cc} = \q{class}(\|\q{class})*
-{char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Cc}]|\\\q{char-escaped}
-{char-control} = [afnrtv]|x\{([0123456789abcdef]|10|11|12|13|14|15|16|17|18|19|1a|1b|1c|1d|1e|1f|7f|80|81|82|83|84|85|86|87|88|89|8a|8b|8c|8d|8e|8f|90|91|92|93|94|95|96|97|98|99|9a|9b|9c|9d|9e|9f)\}
-{char-escaped} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-control}
+{char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Zl|Zp|Cc|Cf|Cs}]|\\\q{char-escape}
+{char-escape} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-special}
+{char-special} = [afnrtv]|x\{\q{hex-code}\}
 {class} = \q{class-one-of}|\q{class-not-one-of}
 {class-category} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
 {class-not-one-of} = \q{class-category}|\[\^\q{char}*\q{class-category}?\]
 {class-one-of} = \q{char}|\[\q{char}*\]
+{hex} = [0123456789ABCDEFabcdef]
+{hex-code} = 0+\q{hex-nz}?|\q{hex-nz}
+{hex-nz} = 1(0\q{hex}{0,4}|[123456789ABCDEFabcdef]\q{hex}{0,3})?|[23456789ABCDEFabcdef]\q{hex}{0,4}
 -}
 saratiCharGrammar :: Grammar Char SaratiChar
 saratiCharGrammar = rule "cc" $
@@ -877,15 +880,18 @@ But [balanceBy parentheses](https://en.wikipedia.org/wiki/Dyck_language)
 are a context-free language.
 
 >>> putStringLn (saratiG saratiRegGrammar)
-{start} = \q{rg}
+\q{rg}
 {cat} = Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
-{char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Cc}]|\\\q{char-escaped}
-{char-control} = [afnrtv]|x\{([0123456789abcdef]|10|11|12|13|14|15|16|17|18|19|1a|1b|1c|1d|1e|1f|7f|80|81|82|83|84|85|86|87|88|89|8a|8b|8c|8d|8e|8f|90|91|92|93|94|95|96|97|98|99|9a|9b|9c|9d|9e|9f)\}
-{char-escaped} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-control}
+{char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Zl|Zp|Cc|Cf|Cs}]|\\\q{char-escape}
+{char-escape} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-special}
+{char-special} = [afnrtv]|x\{\q{hex-code}\}
 {class} = \q{class-one-of}|\q{class-not-one-of}
 {class-category} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
 {class-not-one-of} = \q{class-category}|\[\^\q{char}*\q{class-category}?\]
 {class-one-of} = \q{char}|\[\q{char}*\]
+{hex} = [0123456789ABCDEFabcdef]
+{hex-code} = 0+\q{hex-nz}?|\q{hex-nz}
+{hex-nz} = 1(0\q{hex}{0,4}|[123456789ABCDEFabcdef]\q{hex}{0,3})?|[23456789ABCDEFabcdef]\q{hex}{0,4}
 {nat} = [0123456789]+
 {quantifier} = [\*\+\?]|\{\q{nat}(,\q{nat}?)?\}
 {rg} = \q{rg-seq}(\|\q{rg-seq})*
@@ -923,54 +929,89 @@ cfgExprG = ruleRec "cfg-rhs" (\rhs ->
   in altG)
 
 nonterminalG :: Grammar Char String
-nonterminalG = rule "nonterminal" $
-  terminal "{" >* manyP charG *< terminal "}"
+nonterminalG = rule "rule-name" $
+  terminal "{" >* someP charG *< terminal "}"
 
 charG :: Grammar Char Char
 charG = rule "char" $
-  tokenClass (notOneOf charsReserved >&< notAsIn Control)
-  >|< terminal "\\" >* charEscapedG
+  tokenClass
+    ( notOneOf charsReserved
+      >&< allP notAsIn
+        [LineSeparator, ParagraphSeparator, Control, Format, Surrogate]
+    )
+  >|< terminal "\\" >* charEscapeG
   where
-    charEscapedG = rule "char-escaped" $
-      oneOf charsReserved >|< charControlG
+    charEscapeG = rule "char-escape" $
+      oneOf charsReserved >|< charSpecialG
 
     charsReserved = "()*+?[\\]^{|}"
 
-    charControlG = rule "char-control" $ orP
+    charSpecialG = rule "char-special" $ orP
       [ only c >? terminal [e] | (c, e) <- zip "\a\t\n\v\f\r" "atnvfr" ]
-      >|< terminal "x{" >* orP
-        [ only c >? terminal (showHex (ord c) "")
-        | c <- ['\NUL' .. '\US'] <> ['\DEL' .. '\x9F'] ]
-      *< terminal "}"
+      >|< terminal "x{" >* hexCodeG *< terminal "}"
+
+    hexCodeG = rule "hex-code" $ orP
+      [ zeroOrPadded >? someP (token '0') >*< optionalP hexNzG
+      , nonZeroHex >? hexNzG
+      ]
+
+    hexNzG = rule "hex-nz" $ orP
+      [ _Cons >? token '1' >*<
+          optionP _Empty (orP
+            [ _Cons >? token '0' >*< mapPrismoid (atMost 4) hexG
+            , _Cons >? oneOf "123456789abcdefABCDEF"
+                >*< mapPrismoid (atMost 3) hexG
+            ])
+      , _Cons >? oneOf "23456789abcdefABCDEF"
+          >*< mapPrismoid (atMost 4) hexG
+      ]
+
+    hexG = rule "hex" $ oneOf "0123456789abcdefABCDEF"
+
+    readHexInt = foldl' (\acc d -> acc * 16 + digitToInt d) 0
+
+    zeroOrPadded = prism'
+      (\(_, ms) -> maybe '\NUL' (chr . readHexInt) ms)
+      (\c -> if c == '\NUL' then Just ("0", Nothing) else Nothing)
+
+    nonZeroHex = prism'
+      (chr . readHexInt)
+      (\c -> if c /= '\NUL' then Just (showHex (ord c) "") else Nothing)
 
 {- |
 `saratiGrammar` is a context-free `Grammar` for t'Sarati' grammars.
 That means that it can generate a self-hosted definition.
 
 >>> putStringLn (saratiG saratiGrammar)
-{start} = \q{cfg}
+\q{cfg}
 {cat} = Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
-{cfg} = \{start\} = \q{cfg-rhs}(\n\q{nonterminal} = \q{cfg-rhs})*
-{cfg-atom} = \\q\q{nonterminal}|\q{class}|\(\q{cfg-rhs}\)
+{cfg} = \q{cfg-rhs}(\n\q{rule-def})*\n?
+{cfg-atom} = \\q\q{rule-name}|\q{class}|\(\q{cfg-rhs}\)
 {cfg-expr} = \q{cfg-atom}\q{quantifier}?
 {cfg-rhs} = \q{cfg-seq}(\|\q{cfg-seq})*
 {cfg-seq} = \q{cfg-expr}*
-{char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Cc}]|\\\q{char-escaped}
-{char-control} = [afnrtv]|x\{([0123456789abcdef]|10|11|12|13|14|15|16|17|18|19|1a|1b|1c|1d|1e|1f|7f|80|81|82|83|84|85|86|87|88|89|8a|8b|8c|8d|8e|8f|90|91|92|93|94|95|96|97|98|99|9a|9b|9c|9d|9e|9f)\}
-{char-escaped} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-control}
+{char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Zl|Zp|Cc|Cf|Cs}]|\\\q{char-escape}
+{char-escape} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-special}
+{char-special} = [afnrtv]|x\{\q{hex-code}\}
 {class} = \q{class-one-of}|\q{class-not-one-of}
 {class-category} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
 {class-not-one-of} = \q{class-category}|\[\^\q{char}*\q{class-category}?\]
 {class-one-of} = \q{char}|\[\q{char}*\]
+{hex} = [0123456789ABCDEFabcdef]
+{hex-code} = 0+\q{hex-nz}?|\q{hex-nz}
+{hex-nz} = 1(0\q{hex}{0,4}|[123456789ABCDEFabcdef]\q{hex}{0,3})?|[23456789ABCDEFabcdef]\q{hex}{0,4}
 {nat} = [0123456789]+
-{nonterminal} = \{\q{char}*\}
 {quantifier} = [\*\+\?]|\{\q{nat}(,\q{nat}?)?\}
+{rule-def} = \q{rule-name} = \q{cfg-rhs}
+{rule-name} = \{\q{char}+\}
 -}
 saratiGrammar :: Grammar Char Sarati
 saratiGrammar = rule "cfg" $ _Sarati . _Bnf >~
-  terminal "{start} = " >* cfgExprG >*<
+  cfgExprG >*<
     (iso Map.toAscList (Map.fromListWith (>|<)) >~ manyP
-      (terminal "\n" >* nonterminalG *< terminal " = " >*< cfgExprG))
+      (terminal "\n" >* rule "rule-def"
+        (nonterminalG *< terminal " = " >*< cfgExprG)))
+  *< mapPrismoid skippedOptional (terminal "\n")
 
 
 {- | `saratiRegG` generates a t'SaratiReg' from a regular grammar.
@@ -1270,7 +1311,7 @@ instance IsList Sarati where
       prsF (cfg,"") = Just cfg
       prsF _ = Nothing
   toList
-    = maybe "{start} = []" ($ "")
+    = maybe "[]" ($ "")
     . printP saratiGrammar
 instance IsString Sarati where
   fromString = fromList

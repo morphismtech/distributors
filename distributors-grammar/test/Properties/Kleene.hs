@@ -84,18 +84,18 @@ twoTokenRegEx = sized go
 -- | Patterns whose derivatives solve equations of their rules.
 derivativePatterns :: [String]
 derivativePatterns =
-  [ "{start} = a?b"
-  , "{start} = (a?b?)*a"
-  , "{start} = (a|b?)(a|b?)(a|b?)?a"
+  [ "a?b"
+  , "(a?b?)*a"
+  , "(a|b?)(a|b?)(a|b?)?a"
   -- right, middle, left & hidden left recursion
-  , "{start} = \\q{s}\n{s} = a\\q{s}|b"
-  , "{start} = \\q{s}\n{s} = a\\q{s}b|"
-  , "{start} = \\q{s}\n{s} = \\q{s}a|b"
-  , "{start} = \\q{s}\n{s} = a?\\q{s}a|b"
+  , "\\q{s}\n{s} = a\\q{s}|b"
+  , "\\q{s}\n{s} = a\\q{s}b|"
+  , "\\q{s}\n{s} = \\q{s}a|b"
+  , "\\q{s}\n{s} = a?\\q{s}a|b"
   -- itself, ambiguous & mutual left recursion
-  , "{start} = \\q{s}\n{s} = \\q{s}|b"
-  , "{start} = \\q{s}\n{s} = \\q{s}\\q{s}|a|"
-  , "{start} = \\q{s}\n{s} = \\q{t}a|b\n{t} = \\q{s}b|a"
+  , "\\q{s}\n{s} = \\q{s}|b"
+  , "\\q{s}\n{s} = \\q{s}\\q{s}|a|"
+  , "\\q{s}\n{s} = \\q{t}a|b\n{t} = \\q{s}b|a"
   ]
 
 kleeneProperties :: Spec
@@ -111,7 +111,7 @@ kleeneProperties = do
       let r = reparsed (SaratiReg x)
       in reads (show r <> " rest") === [(r, " rest")]
     it "read . show = id for Sarati" $ do
-      let bnf = fromString "{start} = \\q{a}|b*\n{a} = a" :: Sarati
+      let bnf = fromString "\\q{a}|b*\n{a} = a" :: Sarati
       read (show bnf) `shouldBe` bnf
       read (show [bnf]) `shouldBe` [bnf]
   describe "SaratiReg escapes control characters" $ do
@@ -336,6 +336,80 @@ kleeneProperties = do
           , (c =~ notP (notP sx)) === (c =~ sx)
           , (c =~ notP (sx >|< sy)) === (c =~ (notP sx >&< notP sy))
           ]
+  describe "Sarati 1.0 conformance" $ do
+    let
+      parsesFull :: Grammar Char a -> String -> [a]
+      parsesFull g s = [x | (x, "") <- parseG g s]
+      accepts :: Grammar Char a -> String -> Expectation
+      accepts g s = length (parsesFull g s) `shouldBe` 1
+      rejects :: (Show a, Eq a) => Grammar Char a -> String -> Expectation
+      rejects g s = parsesFull g s `shouldBe` []
+    it "self-hosts SaratiChar, SaratiReg, and Sarati grammars" $ do
+      let
+        selfCfg = saratiG saratiGrammar
+        ccText = toList (saratiG saratiCharGrammar)
+        rgText = toList (saratiG saratiRegGrammar)
+        cfgText = toList selfCfg
+      for_ [ccText, rgText, cfgText] $ \doc -> do
+        (doc =~ selfCfg) `shouldBe` True
+        accepts saratiGrammar doc
+        toList (fromString doc :: Sarati) `shouldBe` doc
+    it "handles general \\x{H} escapes over 0x0..0x10FFFF" $ do
+      let
+        boundary =
+          [ '\NUL', '\x1', '\x10', '\x1b', 'a', '\x3bb'
+          , '\x2028', '\x2029', '\x200b', '\x202e'
+          , '\xD800', '\xDFFF', '\xFFFF', '\x10000', '\x10FFFF'
+          ]
+      for_ boundary $ \c -> do
+        let r = SaratiReg (token c)
+        reparsed r `shouldBe` r
+      fromString "\\x{0}\\x{000}\\x{0061}\\x{3BB}\\x{10FFFF}"
+        `shouldBe` SaratiReg (terminal "\NUL\NULa\x3bb\x10FFFF")
+      toList (SaratiReg (terminal "\x2028\x202e\xd800"))
+        `shouldBe` "\\x{2028}\\x{202e}\\x{d800}"
+      for_ ["\\x{}", "\\x{110000}", "\\x{200000}", "\\x{10ffff0}", "\\x{g}"] $
+        rejects saratiRegGrammar
+    it "normalizes quantifiers and rejects stacked unparenthesized ones" $ do
+      toList (fromString "a{0}" :: SaratiReg) `shouldBe` ""
+      toList (fromString "a{1}" :: SaratiReg) `shouldBe` "a"
+      toList (fromString "a{3,2}" :: SaratiReg) `shouldBe` "[]"
+      toList (fromString "a{03}" :: SaratiReg) `shouldBe` "a{3}"
+      toList (fromString "a{0,1}" :: SaratiReg) `shouldBe` "a?"
+      toList (fromString "a{0,}" :: SaratiReg) `shouldBe` "a*"
+      toList (fromString "a{1,}" :: SaratiReg) `shouldBe` "a+"
+      toList (fromString "(a+)*" :: SaratiReg) `shouldBe` "(a+)*"
+      for_ ["a*+", "a??", "a{2}*"] $ rejects saratiRegGrammar
+    it "accepts bare start, empty start, optional final LF, and rejects bad CFG" $ do
+      let
+        arith = "\\q{sum}\n{factor} = \\q{number}|\\(\\q{sum}\\)\n"
+          <> "{number} = \\p{Nd}+\n{product} = \\q{factor}(\\*\\q{factor})*\n"
+          <> "{sum} = \\q{product}(\\+\\q{product})*"
+        emptyStart = "\n{unused} = a+"
+      for_ ["", "\n", "a", "a\n", arith, arith <> "\n", emptyStart, emptyStart <> "\n"] $
+        accepts saratiGrammar
+      ("" =~ (fromString emptyStart :: Sarati)) `shouldBe` True
+      ("a" =~ (fromString emptyStart :: Sarati)) `shouldBe` False
+      ("1+2*3" =~ (fromString arith :: Sarati)) `shouldBe` True
+      fromString "a\n" `shouldBe` (fromString "a" :: Sarati)
+      for_ ["\\q{}", "\n{} = a", "a\n\n{b} = c", "a\n\n", "\\-", "\\.", "\x2028", "\x202e", "\xd800"] $
+        rejects saratiGrammar
+      rejects saratiRegGrammar "\\q{foo}"
+    it "embeds SaratiChar ⊂ SaratiReg ⊂ Sarati" $ do
+      let
+        ccExamples =
+          ["[]", "[^]", "[aeiou]", "[^#$%\\P{Cc}]", "\\p{Lu}|\\p{Ll}|\\p{Nd}", "[\\a\\t\\n\\x{1b}]"]
+        rgExamples =
+          [ "[\\+-]?[0123456789]+(.[0123456789]+)?([eE][\\+-]?[0123456789]+)?"
+          , "[0123456789]{1,3}(.[0123456789]{1,3}){3}"
+          ]
+      for_ ccExamples $ \s -> do
+        accepts saratiCharGrammar s
+        accepts saratiRegGrammar s
+        accepts saratiGrammar s
+      for_ rgExamples $ \s -> do
+        accepts saratiRegGrammar s
+        accepts saratiGrammar s
 
 -- | A `SaratiReg` as its printed text parses, which `read` reads.
 reparsed :: SaratiReg -> SaratiReg
