@@ -134,8 +134,6 @@ newtype WrapMega a = WrapMega {unwrapMega :: M.Parsec String String a}
     )
 instance TerminalSymbol Char (WrapMega ()) where
   terminal str = WrapMega (M.chunk str *> pure ())
-instance TokenAlgebra Char (WrapMega Char) where
-  tokenClass exam = WrapMega $ M.label (show exam) (M.satisfy (tokenClass exam))
 instance Tokenized Char (WrapMega Char) where
   anyToken = WrapMega M.anySingle
   token = WrapMega . M.single
@@ -145,6 +143,7 @@ instance Tokenized Char (WrapMega Char) where
     (M.satisfy (tokenClass (asIn cat)))
   notAsIn cat = WrapMega $ M.label ("not in category " ++ show cat)
     (M.satisfy (tokenClass (notAsIn cat)))
+  tokenClass cls = WrapMega $ M.label (show cls) (M.satisfy (tokenClass cls))
 instance BackusNaurForm (WrapMega a) where
   rule lbl (WrapMega p) = WrapMega (M.label lbl p)
   ruleRec lbl = rule lbl . fix

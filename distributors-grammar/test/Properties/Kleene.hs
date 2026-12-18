@@ -192,14 +192,14 @@ kleeneProperties = do
         parseP (mapPrismoid skippedOptional comma') "," `shouldBe` Just ((), "")
         parseP (mapPrismoid skippedOptional comma') "" `shouldBe` Just ((), "")
         parseP (mapPrismoid skippedOptional comma') "x" `shouldBe` Just ((), "x")
-  describe "TokenAlgebra" $ do
+  describe "Tokenized" $ do
     it "falseP = tokenClass falseP" $
       (falseP :: RegEx Char) `shouldBe` tokenClass falseP
     prop "tokenClass x >|< tokenClass y = tokenClass (x >|< y)" $
       \(x :: TokenClass Char) (y :: TokenClass Char) ->
         ((tokenClass x :: RegEx Char) >|< tokenClass y)
           == tokenClass (x >|< y)
-  describe "TokenAlgebra RegEx" $ do
+  describe "Tokenized RegEx" $ do
     it "anyToken = tokenClass anyToken" $
       (anyToken :: RegEx Char) `shouldBe` tokenClass anyToken
     prop "token c = tokenClass (token c)" $
@@ -282,6 +282,28 @@ kleeneProperties = do
       (x >|< x) == x
     prop "x >&< x = x" $ \(x :: TokenClass Char) ->
       (x >&< x) == x
+  describe "SaratiChar" $ modifyMaxSize (const 8) $ do
+    prop "read . show = id" $ \(cls :: TokenClass Char) ->
+      let sc = SaratiChar cls
+      in read (show sc) === sc
+    prop "fromList . toList = id" $ \(cls :: TokenClass Char) ->
+      let sc = SaratiChar cls
+      in fromList (toList sc) === sc
+    prop "BooleanAlgebra laws hold up to (=~)" $
+      \(x :: TokenClass Char) (y :: TokenClass Char) (z :: TokenClass Char) (c :: Char) ->
+        let
+          sx = SaratiChar x
+          sy = SaratiChar y
+          sz = SaratiChar z
+        in conjoin
+          [ (c =~ (sx >|< sy)) === (c =~ (sy >|< sx))
+          , (c =~ (sx >&< sy)) === (c =~ (sy >&< sx))
+          , (c =~ (sx >&< (sy >|< sz))) === (c =~ ((sx >&< sy) >|< (sx >&< sz)))
+          , (c =~ (sx >|< notP sx)) === True
+          , (c =~ (sx >&< notP sx)) === False
+          , (c =~ notP (notP sx)) === (c =~ sx)
+          , (c =~ notP (sx >|< sy)) === (c =~ (notP sx >&< notP sy))
+          ]
 
 -- | A `RegString` as its printed text parses, which `read` reads.
 reparsed :: RegString -> RegString

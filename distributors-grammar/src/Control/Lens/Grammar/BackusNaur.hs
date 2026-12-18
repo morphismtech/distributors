@@ -132,12 +132,8 @@ diffB w (Bnf start rules) = Bnf l (rules <> Set.fromList derived)
     -- (define/memoize (D c L))
     d = memo2 $ \c -> \case
       SeqEmpty -> falseP
-      RegExam (OneOf as) -> if c `elem` as then mempty else falseP
-      RegExam (NotOneOf as (AndAsIn category)) ->
-        if elem c as || categorize c /= category then falseP else mempty
-      RegExam (NotOneOf as (AndNotAsIn categories)) ->
-        if elem c as || elem (categorize c) categories then falseP else mempty
-      RegExam (Alternate l1 l2 ls) -> anyP (d c) (l1 : l2 : ls)
+      Class cls -> if tokenClass cls c then mempty else falseP
+      Alternate l1 l2 ls -> anyP (d c) (l1 : l2 : ls)
       Sequence l1 l2' ls
         | δ l1 -> d c l2 >|< d c l1 <> l2
         | otherwise -> d c l1 <> l2
@@ -177,8 +173,8 @@ diffB w (Bnf start rules) = Bnf l (rules <> Set.fromList derived)
 nullable :: Set String -> RegEx token -> Bool
 nullable names = \case
   SeqEmpty -> True
-  RegExam (Alternate l1 l2 ls) -> any (nullable names) (l1 : l2 : ls)
-  RegExam _ -> False
+  Alternate l1 l2 ls -> any (nullable names) (l1 : l2 : ls)
+  Class _ -> False
   KleeneStar _ -> True
   Sequence l1 l2 ls -> all (nullable names) (l1 : l2 : ls)
   KleeneOpt _ -> True
@@ -192,7 +188,7 @@ nonTerminals = \case
   KleeneStar l1 -> nonTerminals l1
   KleeneOpt l1 -> nonTerminals l1
   KleenePlus l1 -> nonTerminals l1
-  RegExam (Alternate l1 l2 ls) -> foldMap nonTerminals (l1 : l2 : ls)
+  Alternate l1 l2 ls -> foldMap nonTerminals (l1 : l2 : ls)
   _ -> Set.empty
 
 -- The least fixpoint of a monotone function above a value.
@@ -224,8 +220,6 @@ instance (Ord rule, Tokenized token rule)
   notOneOf = liftBnf0 . notOneOf
   asIn = liftBnf0 . asIn
   notAsIn = liftBnf0 . notAsIn
-instance (Ord rule, TokenAlgebra token rule)
-  => TokenAlgebra token (Bnf rule) where
   tokenClass = liftBnf0 . tokenClass
 instance (Ord rule, KleeneStarAlgebra rule)
   => KleeneStarAlgebra (Bnf rule) where

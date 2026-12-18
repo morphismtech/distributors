@@ -44,6 +44,9 @@ class Matching word pattern | pattern -> word where
   infix 2 =~
 -- instances
 instance Categorized token
+  => Matching token (TokenClass token) where
+    tok =~ cls = tokenClass cls tok
+instance Categorized token
   => Matching [token] (Transducer token) where
     word =~ et = acceptsChart n chart
       where
@@ -124,9 +127,8 @@ transducer (Bnf start rules) = Transducer
       KleeneStar _ -> True
       KleeneOpt _ -> True
       KleenePlus x -> rexNullable nm x
-      RegExam (Alternate x y zs) -> any (rexNullable nm) (x : y : zs)
-      RegExam (OneOf _) -> False
-      RegExam (NotOneOf _ _) -> False
+      Alternate x y zs -> any (rexNullable nm) (x : y : zs)
+      Class _ -> False
 
     ruleNames = Map.keys ruleMap
 
@@ -209,25 +211,19 @@ transducer (Bnf start rules) = Transducer
             (firsts, states, nextId', bypass) = thompson rex0 nextId (firsts <> dests)
           in
             (firsts, states, nextId', bypass)
-        RegExam (OneOf chars)
-          | Set.null chars -> (IntSet.empty, [], nextId, False)
+        Class cls@(TokenClass xs ts)
+          | Set.null xs && Set.null ts -> (IntSet.empty, [], nextId, False)
           | otherwise ->
               ( IntSet.singleton nextId
-              , [(nextId, TransitionTokenClass (TokenClass (OneOf chars)) dests)]
+              , [(nextId, TransitionTokenClass cls dests)]
               , nextId + 1
               , False
               )
-        RegExam (NotOneOf chars catTest) ->
-          ( IntSet.singleton nextId
-          , [(nextId, TransitionTokenClass (TokenClass (NotOneOf chars catTest)) dests)]
-          , nextId + 1
-          , False
-          )
-        RegExam (Alternate rex0 rex1 rexes) ->
+        Alternate rex0 rex1 rexes ->
           let
             rest = case rexes of
               [] -> rex1
-              rex2 : rexes' -> RegExam (Alternate rex1 rex2 rexes')
+              rex2 : rexes' -> Alternate rex1 rex2 rexes'
             (firsts1, states1, nextId1, bypass1) = thompson rest nextId dests
             (firsts0, states0, nextId0, bypass0) = thompson rex0 nextId1 dests
           in
@@ -412,10 +408,10 @@ unreachableRules et =
 `languageSample` lazily produces all words in a language from shortest to longest.
 However since t'TokenClass'es can resolve to infinite sets of tokens,
 and the relevant case of `Char` tokens while not infinite is huge,
-it samples tokens in an `Applicative` `TokenAlgebra`.
+it samples tokens in an `Applicative` `Tokenized` functor.
 -}
 languageSample
-  :: (TokenAlgebra token (f token), Applicative f)
+  :: (Tokenized token (f token), Applicative f)
   => Transducer token -- ^ transducer
   -> f [[token]]
 languageSample et = sequenceA (fmap sampleWord classWords)

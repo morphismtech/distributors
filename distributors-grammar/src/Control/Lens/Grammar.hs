@@ -12,8 +12,11 @@ See Chomsky, [On Certain Formal Properties of Grammars]
 -}
 
 module Control.Lens.Grammar
-  ( -- * Regular grammar
-    RegGrammar
+  ( -- * Character class
+    SaratiChar (..)
+  , saratiCharGrammar
+    -- * Regular grammar
+  , RegGrammar
   , Lexical
   , RegString (..)
   , regstringG
@@ -60,6 +63,7 @@ import Data.Profunctor.Monadic as X
 import Data.Profunctor.Monoidal
 import Data.Profunctor.Grammar
 import Data.Profunctor.Grammar.Parsector
+import qualified Data.Set as Set
 import Data.String
 import GHC.Exts
 import Numeric (showHex)
@@ -193,7 +197,7 @@ You can generate a t'RegString' from a `RegGrammar`
 with `Control.Lens.Grammar.regstringG`.
 
 >>> putStringLn (regstringG semverGrammar)
-\p{Nd}+.\p{Nd}+.\p{Nd}+(-(\p{Ll}|\p{Lu}|\p{Nd}|-)+(.(\p{Ll}|\p{Lu}|\p{Nd}|-)+)*)?(\+(\p{Ll}|\p{Lu}|\p{Nd}|-)+(.(\p{Ll}|\p{Lu}|\p{Nd}|-)+)*)?
+\p{Nd}+.\p{Nd}+.\p{Nd}+(-(-|\p{Lu}|\p{Ll}|\p{Nd})+(.(-|\p{Lu}|\p{Ll}|\p{Nd})+)*)?(\+(-|\p{Lu}|\p{Ll}|\p{Nd})+(.(-|\p{Lu}|\p{Ll}|\p{Nd})+)*)?
 
 You can also generate parsers and printers.
 
@@ -487,13 +491,13 @@ Since both t'Parsor' & t'Parsector' are @LL@ parsers they
 diverge if the `CtxGrammar` they're run on is left-recursive.
 
 >>> parsecG (rule "foo" (fail "bar") >|< fail "baz") "abc"
-ParsecState {parsecLooked = False, parsecOffset = 0, parsecStream = "abc", parsecFailure = ParsecFailure {parsecExpect = TokenClass (OneOf (fromList "")), parsecLabels = [Node {rootLabel = "foo", subForest = [Node {rootLabel = "bar", subForest = []}]},Node {rootLabel = "baz", subForest = []}]}, parsecResult = Nothing}
+ParsecState {parsecLooked = False, parsecOffset = 0, parsecStream = "abc", parsecFailure = ParsecFailure {parsecExpect = TokenClass {oneOfTokens = fromList "", orTokenTests = fromList []}, parsecLabels = [Node {rootLabel = "foo", subForest = [Node {rootLabel = "bar", subForest = []}]},Node {rootLabel = "baz", subForest = []}]}, parsecResult = Nothing}
 
 >>> parsecG (manyP (token 'a') >*< asIn @Char DecimalNumber) "aaab"
-ParsecState {parsecLooked = True, parsecOffset = 3, parsecStream = "b", parsecFailure = ParsecFailure {parsecExpect = TokenClass (Alternate (TokenClass (OneOf (fromList "a"))) (TokenClass (NotOneOf (fromList "") (AndAsIn DecimalNumber))) []), parsecLabels = []}, parsecResult = Nothing}
+ParsecState {parsecLooked = True, parsecOffset = 3, parsecStream = "b", parsecFailure = ParsecFailure {parsecExpect = TokenClass {oneOfTokens = fromList "a", orTokenTests = fromList [TokenTest {notOneOfTokens = fromList "", andCategoryTest = AsIn DecimalNumber}]}, parsecLabels = []}, parsecResult = Nothing}
 
 >>> unparsecG (tokens "abc") "abx" ""
-ParsecState {parsecLooked = True, parsecOffset = 2, parsecStream = "ab", parsecFailure = ParsecFailure {parsecExpect = TokenClass (OneOf (fromList "c")), parsecLabels = []}, parsecResult = Nothing}
+ParsecState {parsecLooked = True, parsecOffset = 2, parsecStream = "ab", parsecFailure = ParsecFailure {parsecExpect = TokenClass {oneOfTokens = fromList "c", orTokenTests = fromList []}, parsecLabels = []}, parsecResult = Nothing}
 
 -}
 type CtxGrammar token a = forall p.
@@ -504,13 +508,45 @@ type CtxGrammar token a = forall p.
   ) => p a a
 
 {- |
-`Lexical` combinators include `terminal` symbols,
-`Tokenized` combinators and `tokenClass`es.
+`Lexical` combinators include `terminal` symbols
+and `Tokenized` combinators (including `tokenClass`).
 -}
 type Lexical token p =
   ( forall x y. (x ~ (), y ~ ()) => TerminalSymbol token (p x y)
-  , forall x y. (x ~ token, y ~ token) => TokenAlgebra token (p x y)
+  , forall x y. (x ~ token, y ~ token) => Tokenized token (p x y)
   ) :: Constraint
+
+{- | t'SaratiChar' is an embedded domain specific language for
+Sarati Level 1 character classes (subsets of Unicode code points).
+
+Since they are strings, they have a string-like interface.
+
+>>> let cls = fromString "[abc]|\\p{Nd}" :: SaratiChar
+>>> putStringLn cls
+[abc]|\p{Nd}
+>>> 'a' =~ cls
+True
+>>> '7' =~ cls
+True
+>>> 'z' =~ cls
+False
+
+t'SaratiChar' forms a `Tokenized` `BooleanAlgebra`.
+
+>>> notP (oneOf "abc" >|< asIn MathSymbol) :: SaratiChar
+"[^abc\\P{Sm}]"
+>>> falseP :: SaratiChar
+"[]"
+>>> trueP :: SaratiChar
+"[^]"
+-}
+newtype SaratiChar = SaratiChar {runSaratiChar :: TokenClass Char}
+  deriving newtype
+    ( Eq, Ord
+    , DisjunctiveMonoid, BooleanAlgebra
+    , Tokenized Char
+    , Matching Char
+    )
 
 {- | t'RegString's are an embedded domain specific language
 of regular expression strings.
@@ -532,7 +568,7 @@ with `Control.Lens.Grammar.regstringG`.
 t'RegString's are actually stored as an algebraic datatype, `RegEx`.
 
 >>> runRegString rex
-RegExam (Alternate (Sequence (RegExam (OneOf (fromList "a"))) (RegExam (OneOf (fromList "b"))) []) (RegExam (OneOf (fromList "c"))) [])
+Alternate (Sequence (Class (TokenClass {oneOfTokens = fromList "a", orTokenTests = fromList []})) (Class (TokenClass {oneOfTokens = fromList "b", orTokenTests = fromList []})) []) (Class (TokenClass {oneOfTokens = fromList "c", orTokenTests = fromList []})) []
 
 t'RegString's are similar to regular expression strings in many other
 programming languages. We can use them to see if a word and pattern
@@ -614,7 +650,7 @@ newtype RegString = RegString {runRegString :: RegEx Char}
   deriving newtype
     ( Eq, Ord
     , Semigroup, Monoid, DisjunctiveMonoid, KleeneStarAlgebra
-    , Tokenized Char, TokenAlgebra Char
+    , Tokenized Char
     , TerminalSymbol Char, NonTerminalSymbol
     , Matching String
     )
@@ -660,7 +696,7 @@ newtype RegBnf = RegBnf {runRegBnf :: Bnf RegString}
   deriving newtype
     ( Eq, Ord
     , Semigroup, Monoid, DisjunctiveMonoid, KleeneStarAlgebra
-    , Tokenized Char, TokenAlgebra Char
+    , Tokenized Char
     , TerminalSymbol Char, NonTerminalSymbol
     , BackusNaurForm
     )
@@ -669,107 +705,59 @@ instance Matching String RegBnf where
 
 makeNestedPrisms ''Bnf
 makeNestedPrisms ''RegEx
-makeNestedPrisms ''TokenExam
 makeNestedPrisms ''CategoryTest
 makeNestedPrisms ''GeneralCategory
+makeNestedPrisms ''SaratiChar
 makeNestedPrisms ''RegString
 makeNestedPrisms ''RegBnf
 
-{- | `regexGrammar` is a context-free `Grammar` for t'RegString's.
-It can't be a `RegGrammar`, since t'RegString's include parenthesization.
-But [balanceBy parentheses](https://en.wikipedia.org/wiki/Dyck_language)
-are a context-free language.
+{- | `saratiCharGrammar` is a `Grammar` for t'SaratiChar' character classes.
 
->>> putStringLn (regbnfG regexGrammar)
-{start} = \q{regex}
-{alternate} = \q{sequence}(\|\q{sequence})*
-{atom} = \\q\q{nonterminal}|\q{class}|\(\q{regex}\)
-{category} = Ll|Lu|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
+>>> putStringLn (regbnfG saratiCharGrammar)
+{start} = \q{cc}
+{cat} = Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
+{cc} = \q{class}(\|\q{class})*
 {char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Cc}]|\\\q{char-escaped}
 {char-control} = [afnrtv]|x\{([0123456789abcdef]|10|11|12|13|14|15|16|17|18|19|1a|1b|1c|1d|1e|1f|7f|80|81|82|83|84|85|86|87|88|89|8a|8b|8c|8d|8e|8f|90|91|92|93|94|95|96|97|98|99|9a|9b|9c|9d|9e|9f)\}
 {char-escaped} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-control}
 {class} = \q{class-one-of}|\q{class-not-one-of}
-{class-category} = \\p\{\q{category}\}|\\P\{\q{category}(\|\q{category})*\}
+{class-category} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
 {class-not-one-of} = \q{class-category}|\[\^\q{char}*\q{class-category}?\]
 {class-one-of} = \q{char}|\[\q{char}*\]
-{expression} = \q{atom}\?|\q{atom}\*|\q{atom}\+|\q{atom}
-{nonterminal} = \{\q{char}*\}
-{regex} = \q{alternate}
-{sequence} = \q{expression}*
 -}
-regexGrammar :: Grammar Char RegString
-regexGrammar = _RegString >~ ruleRec "regex" altG
+saratiCharGrammar :: Grammar Char SaratiChar
+saratiCharGrammar = rule "cc" $
+  _SaratiChar . iso classPieces (foldr1 (>|<))
+    >~ sepWith "|" (atLeast 1) classG
+
+-- Split a TokenClass into its printable atomic pieces.
+classPieces :: TokenClass Char -> [TokenClass Char]
+classPieces (TokenClass xs tests)
+  | Set.null tests = [TokenClass xs Set.empty]
+  | otherwise =
+      [TokenClass xs Set.empty | not (Set.null xs)]
+      <> [ TokenClass Set.empty (Set.singleton test)
+         | test <- Set.toList tests ]
+
+classG :: Grammar Char (TokenClass Char)
+classG = rule "class" $ orP
+  [ listedOnly >? classOneOfG
+  , testOnly >? classNotOneOfG
+  ]
   where
-    altG rex = rule "alternate" $
-      iso alternativesOf (foldr1 (>|<) :: [RegEx Char] -> RegEx Char)
-        >~ sepWith "|" (atLeast 1) (seqG rex)
-
-    seqG rex = rule "sequence" $
-      iso itemsOf mconcat >~ manyP (exprG rex)
-
-    alternativesOf = \case
-      RegExam (Alternate rex0 rex1 rexes) -> rex0 : rex1 : rexes
-      rex -> [rex]
-
-    itemsOf = \case
-      SeqEmpty -> []
-      Sequence rex0 rex1 rexes -> rex0 : rex1 : rexes
-      rex -> [rex]
-
-    exprG rex = rule "expression" $ orP
-      [ _KleeneOpt >? atomG rex *< terminal "?"
-      , _KleeneStar >? atomG rex *< terminal "*"
-      , _KleenePlus >? atomG rex *< terminal "+"
-      , atomG rex
-      ]
-
-    atomG rex = rule "atom" $ orP
-      [ _NonTerminal >? terminal "\\q" >* nonterminalG
-      , _RegExam >? classG
-      , terminal "(" >* rex *< terminal ")"
-      ]
-
-    categoryG = rule "category" $ orP
-      [ _LowercaseLetter >? terminal "Ll"
-      , _UppercaseLetter >? terminal "Lu"
-      , _TitlecaseLetter >? terminal "Lt"
-      , _ModifierLetter >? terminal "Lm"
-      , _OtherLetter >? terminal "Lo"
-      , _NonSpacingMark >? terminal "Mn"
-      , _SpacingCombiningMark >? terminal "Mc"
-      , _EnclosingMark >? terminal "Me"
-      , _DecimalNumber >? terminal "Nd"
-      , _LetterNumber >? terminal "Nl"
-      , _OtherNumber >? terminal "No"
-      , _ConnectorPunctuation >? terminal "Pc"
-      , _DashPunctuation >? terminal "Pd"
-      , _OpenPunctuation >? terminal "Ps"
-      , _ClosePunctuation >? terminal "Pe"
-      , _InitialQuote >? terminal "Pi"
-      , _FinalQuote >? terminal "Pf"
-      , _OtherPunctuation >? terminal "Po"
-      , _MathSymbol >? terminal "Sm"
-      , _CurrencySymbol >? terminal "Sc"
-      , _ModifierSymbol >? terminal "Sk"
-      , _OtherSymbol >? terminal "So"
-      , _Space >? terminal "Zs"
-      , _LineSeparator >? terminal "Zl"
-      , _ParagraphSeparator >? terminal "Zp"
-      , _Control >? terminal "Cc"
-      , _Format >? terminal "Cf"
-      , _Surrogate >? terminal "Cs"
-      , _PrivateUse >? terminal "Co"
-      , _NotAssigned >? terminal "Cn"
-      ]
-
-    classG = rule "class" $ orP
-      [ _OneOf >? classOneOfG
-      , _NotOneOf >? classNotOneOfG
-      ]
+    listedOnly = prism' (\xs -> TokenClass xs Set.empty) $ \case
+      TokenClass xs tests | Set.null tests -> Just xs
+      _ -> Nothing
+    testOnly = prism'
+      (TokenClass Set.empty . Set.singleton . uncurry TokenTest) $ \case
+        TokenClass xs tests
+          | Set.null xs, [TokenTest ys test] <- Set.toList tests ->
+              Just (ys, test)
+        _ -> Nothing
 
     classCatG = rule "class-category" $ orP
-      [ _AndAsIn >? terminal "\\p{" >* categoryG *< terminal "}"
-      , _AndNotAsIn . from listed >?
+      [ _AsIn >? terminal "\\p{" >* categoryG *< terminal "}"
+      , _NotAsIn . from listed >?
           terminal "\\P{" >* sepWith "|" (atLeast 1) categoryG *< terminal "}"
       ]
 
@@ -781,8 +769,101 @@ regexGrammar = _RegString >~ ruleRec "regex" altG
     classNotOneOfG = rule "class-not-one-of" $ orP
       [ asEmpty >*< classCatG
       , terminal "[^" >* (listed ~< manyP charG) >*<
-          optionP (_AndNotAsIn . _Empty) classCatG *< terminal "]"
+          optionP (_NotAsIn . _Empty) classCatG *< terminal "]"
       ]
+
+categoryG :: Grammar Char GeneralCategory
+categoryG = rule "cat" $ orP
+  [ _UppercaseLetter >? terminal "Lu"
+  , _LowercaseLetter >? terminal "Ll"
+  , _TitlecaseLetter >? terminal "Lt"
+  , _ModifierLetter >? terminal "Lm"
+  , _OtherLetter >? terminal "Lo"
+  , _NonSpacingMark >? terminal "Mn"
+  , _SpacingCombiningMark >? terminal "Mc"
+  , _EnclosingMark >? terminal "Me"
+  , _DecimalNumber >? terminal "Nd"
+  , _LetterNumber >? terminal "Nl"
+  , _OtherNumber >? terminal "No"
+  , _ConnectorPunctuation >? terminal "Pc"
+  , _DashPunctuation >? terminal "Pd"
+  , _OpenPunctuation >? terminal "Ps"
+  , _ClosePunctuation >? terminal "Pe"
+  , _InitialQuote >? terminal "Pi"
+  , _FinalQuote >? terminal "Pf"
+  , _OtherPunctuation >? terminal "Po"
+  , _MathSymbol >? terminal "Sm"
+  , _CurrencySymbol >? terminal "Sc"
+  , _ModifierSymbol >? terminal "Sk"
+  , _OtherSymbol >? terminal "So"
+  , _Space >? terminal "Zs"
+  , _LineSeparator >? terminal "Zl"
+  , _ParagraphSeparator >? terminal "Zp"
+  , _Control >? terminal "Cc"
+  , _Format >? terminal "Cf"
+  , _Surrogate >? terminal "Cs"
+  , _PrivateUse >? terminal "Co"
+  , _NotAssigned >? terminal "Cn"
+  ]
+
+{- | `regexGrammar` is a context-free `Grammar` for t'RegString's.
+It can't be a `RegGrammar`, since t'RegString's include parenthesization.
+But [balanceBy parentheses](https://en.wikipedia.org/wiki/Dyck_language)
+are a context-free language.
+
+>>> putStringLn (regbnfG regexGrammar)
+{start} = \q{regex}
+{alternate} = \q{sequence}(\|\q{sequence})*
+{atom} = \\q\q{nonterminal}|\q{class}|\(\q{regex}\)
+{cat} = Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
+{char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Cc}]|\\\q{char-escaped}
+{char-control} = [afnrtv]|x\{([0123456789abcdef]|10|11|12|13|14|15|16|17|18|19|1a|1b|1c|1d|1e|1f|7f|80|81|82|83|84|85|86|87|88|89|8a|8b|8c|8d|8e|8f|90|91|92|93|94|95|96|97|98|99|9a|9b|9c|9d|9e|9f)\}
+{char-escaped} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-control}
+{class} = \q{class-one-of}|\q{class-not-one-of}
+{class-category} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
+{class-not-one-of} = \q{class-category}|\[\^\q{char}*\q{class-category}?\]
+{class-one-of} = \q{char}|\[\q{char}*\]
+{expression} = \q{atom}\?|\q{atom}\*|\q{atom}\+|\q{atom}
+{nonterminal} = \{\q{char}*\}
+{regex} = \q{alternate}
+{sequence} = \q{expression}*
+-}
+regexGrammar :: Grammar Char RegString
+regexGrammar = _RegString >~ ruleRec "regex" (\rex ->
+  let
+    altG = rule "alternate" $
+      iso alternativesOf (foldr1 (>|<) :: [RegEx Char] -> RegEx Char)
+        >~ sepWith "|" (atLeast 1) seqG
+
+    seqG = rule "sequence" $
+      iso itemsOf mconcat >~ manyP exprG
+
+    exprG = rule "expression" $ orP
+      [ _KleeneOpt >? atomG *< terminal "?"
+      , _KleeneStar >? atomG *< terminal "*"
+      , _KleenePlus >? atomG *< terminal "+"
+      , atomG
+      ]
+
+    atomG = rule "atom" $ orP
+      [ _NonTerminal >? terminal "\\q" >* nonterminalG
+      , _Class >? classG
+      , terminal "(" >* rex *< terminal ")"
+      ]
+  in altG)
+  where
+    alternativesOf = \case
+      Alternate rex0 rex1 rexes -> concatMap pieces (rex0 : rex1 : rexes)
+      rex -> pieces rex
+
+    pieces = \case
+      Class cls -> Class <$> classPieces cls
+      rex -> [rex]
+
+    itemsOf = \case
+      SeqEmpty -> []
+      Sequence rex0 rex1 rexes -> rex0 : rex1 : rexes
+      rex -> [rex]
 
 nonterminalG :: Grammar Char String
 nonterminalG = rule "nonterminal" $
@@ -813,12 +894,12 @@ That means that it can generate a self-hosted definition.
 {start} = \q{regbnf}
 {alternate} = \q{sequence}(\|\q{sequence})*
 {atom} = \\q\q{nonterminal}|\q{class}|\(\q{regex}\)
-{category} = Ll|Lu|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
+{cat} = Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
 {char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Cc}]|\\\q{char-escaped}
 {char-control} = [afnrtv]|x\{([0123456789abcdef]|10|11|12|13|14|15|16|17|18|19|1a|1b|1c|1d|1e|1f|7f|80|81|82|83|84|85|86|87|88|89|8a|8b|8c|8d|8e|8f|90|91|92|93|94|95|96|97|98|99|9a|9b|9c|9d|9e|9f)\}
 {char-escaped} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-control}
 {class} = \q{class-one-of}|\q{class-not-one-of}
-{class-category} = \\p\{\q{category}\}|\\P\{\q{category}(\|\q{category})*\}
+{class-category} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
 {class-not-one-of} = \q{class-category}|\[\^\q{char}*\q{class-category}?\]
 {class-one-of} = \q{char}|\[\q{char}*\]
 {expression} = \q{atom}\?|\q{atom}\*|\q{atom}\+|\q{atom}
@@ -865,7 +946,7 @@ usable as an intermediary for further generators like
 >>> import System.Random
 >>> let gen = mkStdGen 69
 >>> evalState (take 15 <$> regexLang) gen
-["","|","\776269","()","[]","\\[","\\a","||","|\770923","\1008821*","\318904+","\845807?","\477898|","\1026934\31458","()*"]
+["","\776269","|","\450350\249908","\770923*","\1008821+","\318904?","\845807|","()","[]","\\^","\\r","|\199942","||","\888694\310055\919052"]
 
 >>> import Data.Tree (drawForest)
 
@@ -1013,7 +1094,7 @@ that can only parse context-free `Grammar`s.
 -}
 applicativeG
   :: ( Alternative f
-     , TokenAlgebra token (f token)
+     , Tokenized token (f token)
      , TerminalSymbol token (f ())
      , forall x. BackusNaurForm (f x)
      )
@@ -1042,8 +1123,6 @@ newtype WrapMega a = WrapMega {unwrapMega :: M.Parsec String String a}
     )
 instance TerminalSymbol Char (WrapMega ()) where
   terminal str = WrapMega (M.chunk str *> pure ())
-instance TokenAlgebra Char (WrapMega Char) where
-  tokenClass exam = WrapMega $ M.label (show exam) (M.satisfy (tokenClass exam))
 instance Tokenized Char (WrapMega Char) where
   anyToken = WrapMega M.anySingle
   token = WrapMega . M.single
@@ -1051,6 +1130,7 @@ instance Tokenized Char (WrapMega Char) where
   notOneOf = WrapMega . M.noneOf
   asIn cat = WrapMega $ M.label ("in category " ++ show cat) (M.satisfy (asIn cat))
   notAsIn cat = WrapMega $ M.label ("not in category " ++ show cat) (M.satisfy (notAsIn cat))
+  tokenClass cls = WrapMega $ M.label (show cls) (M.satisfy (tokenClass cls))
 instance BackusNaurForm (WrapMega a) where
   rule lbl (WrapMega p) = WrapMega (M.label lbl p)
   ruleRec lbl = rule lbl . fix
@@ -1068,7 +1148,7 @@ megaparsecG gram = unwrapMega (monadG gram)
 -}
 monadG
   :: ( MonadTry m
-     , TokenAlgebra token (m token)
+     , Tokenized token (m token)
      , TerminalSymbol token (m ())
      )
   => CtxGrammar token a -- ^ context-sensitive grammar
@@ -1076,10 +1156,30 @@ monadG
 monadG joker = runJoker joker
 
 {- | `putStringLn` is a utility that generalizes `putStrLn`
-to string-like interfaces such as t'RegString' and t'RegBnf'.
+to string-like interfaces such as t'SaratiChar', t'RegString' and t'RegBnf'.
 -}
 putStringLn :: (IsList string, Item string ~ Char) => string -> IO ()
 putStringLn = putStrLn . toList
+
+instance IsList SaratiChar where
+  type Item SaratiChar = Char
+  fromList
+    = fromMaybe falseP
+    . listToMaybe
+    . mapMaybe prsF
+    . readP_to_S (readG saratiCharGrammar)
+    where
+      prsF (cls,"") = Just cls
+      prsF _ = Nothing
+  toList
+    = maybe "[]" ($ "")
+    . printP saratiCharGrammar
+instance IsString SaratiChar where
+  fromString = fromList
+instance Show SaratiChar where
+  showsPrec precision = showsPrec precision . toList
+instance Read SaratiChar where
+  readsPrec = readsGrammar saratiCharGrammar
 
 instance IsList RegString where
   type Item RegString = Char

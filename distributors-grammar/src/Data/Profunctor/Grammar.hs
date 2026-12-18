@@ -184,11 +184,9 @@ instance
     anyToken = Parsor $ maybe
       (maybe empty pure . uncons)
       (\a -> pure . (a,) . flip snoc a)
-instance
-  ( Categorized a, a ~ Item s, IsList s
-  , Cons s s a a, Snoc s s a a
-  , Filterable m, Alternative m, Monad m
-  ) => TokenAlgebra a (Parsor s m a a)
+    tokenClass cls = matches `seq` satisfy matches
+      where
+        matches = tokenClass cls
 instance
   ( Categorized a, a ~ Item s, IsList s
   , Cons s s a a, Snoc s s a a
@@ -315,23 +313,12 @@ instance
   ) => Tokenized a (Printor s m a a) where
   {-# SPECIALISE instance Tokenized Char (Printor String Maybe Char Char) #-}
   anyToken = Printor (\b -> pure (b, cons b))
-  token t = tokenClass (token t)
-  oneOf ts = tokenClass (oneOf ts)
-  notOneOf ts = tokenClass (notOneOf ts)
-  asIn cat = tokenClass (asIn cat)
-  notAsIn cat = tokenClass (notAsIn cat)
-instance
-  ( Categorized a, a ~ Item s, IsList s, Cons s s a a
-  , Filterable m, Alternative m, Monad m
-  ) => TokenAlgebra a (Printor s m a a) where
-    {-# SPECIALISE instance
-      TokenAlgebra Char (Printor String Maybe Char Char) #-}
-    -- | The test is made once, rather than for each token.
-    tokenClass test = matches `seq` Printor (\b ->
-      if matches b then pure (b, cons b) else empty)
-      where
-        matches :: a -> Bool
-        matches = tokenClass test
+  -- | The test is made once, rather than for each token.
+  tokenClass test = matches `seq` Printor (\b ->
+    if matches b then pure (b, cons b) else empty)
+    where
+      matches :: a -> Bool
+      matches = tokenClass test
 instance (a ~ Item s, Cons s s a a, Applicative m)
   => TerminalSymbol a (Printor s m () ()) where
     {-# SPECIALISE instance TerminalSymbol Char (Printor String Maybe () ()) #-}
@@ -389,7 +376,6 @@ instance Tokenized token k => Tokenized token (Grammor k a b) where
   notOneOf = Grammor . notOneOf
   asIn = Grammor . asIn
   notAsIn = Grammor . notAsIn
-instance TokenAlgebra a k => TokenAlgebra a (Grammor k a b) where
   tokenClass = Grammor . tokenClass
 instance TerminalSymbol token k
   => TerminalSymbol token (Grammor k a b) where

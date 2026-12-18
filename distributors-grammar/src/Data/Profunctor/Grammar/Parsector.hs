@@ -177,17 +177,7 @@ instance
   ( Categorized token, Item s ~ token
   , Cons s s token token, Snoc s s token token
   ) => Tokenized token (Parsector s token token) where
-  anyToken = tokenClass anyToken
-  token t = tokenClass (token t)
-  oneOf ts = tokenClass (oneOf ts)
-  notOneOf ts = tokenClass (notOneOf ts)
-  asIn cat = tokenClass (asIn cat)
-  notAsIn cat = tokenClass (notAsIn cat)
-instance
-  ( Categorized token, Item s ~ token
-  , Cons s s token token, Snoc s s token token
-  ) => TokenAlgebra token (Parsector s token token) where
-    {-# SPECIALISE instance TokenAlgebra Char (Parsector String Char Char) #-}
+    {-# SPECIALISE instance Tokenized Char (Parsector String Char Char) #-}
     -- The test & failures are made once, rather than for each token.
     tokenClass test = matches `seq` Parsector (\callback query ->
       let

@@ -16,11 +16,9 @@ module Control.Lens.Grammar.Token
     -- * Categorized
   , Categorized (..)
   , GeneralCategory (..)
-    -- * TokenAlgebra
-  , TokenAlgebra (..)
+    -- * TokenClass
   , TokenClass (..)
-  , foldTokenClass
-  , TokenExam (..)
+  , TokenTest (..)
   , CategoryTest (..)
   ) where
 
@@ -30,14 +28,12 @@ import Control.Monad.Loops (iterateUntil)
 import Data.Bifunctor.Joker
 import Data.Char
 import Data.Foldable
-import Data.List (nub)
 import Data.Profunctor
 import Data.Monoid.Disjunctive
-import Data.Profunctor.Distributor
 import Data.Profunctor.Monoidal
 import Data.Set (Set)
 import qualified Data.Set as Set
-import GHC.Generics (Generic, Generic1)
+import GHC.Generics (Generic)
 import Data.Word
 import Control.Monad.State (StateT, state)
 import System.Random (RandomGen, Random, random, randomR)
@@ -46,6 +42,9 @@ import Test.QuickCheck.Gen (Gen)
 import qualified Test.QuickCheck.Gen as Gen
 import Text.ParserCombinators.ReadP (ReadP)
 import qualified Text.ParserCombinators.ReadP as ReadP
+
+-- $setup
+-- >>> import Data.Monoid.Disjunctive
 
 {- | `Categorized` provides a type family `Categorize`
 and a function to `categorize` tokens into disjoint categories.
@@ -70,53 +69,64 @@ instance Categorized Char where
 instance Categorized Word8
 instance Categorized ()
 
-{- | `Tokenized` combinators for constructing lexical tokens. -}
+{- | `Tokenized` combinators for constructing lexical tokens.
+Each is a `tokenClass`, by default.
+
+> prop> anyToken = tokenClass anyToken
+> prop> token = tokenClass . token
+> prop> oneOf = tokenClass . oneOf
+> prop> notOneOf = tokenClass . notOneOf
+> prop> asIn = tokenClass . asIn
+> prop> notAsIn = tokenClass . notAsIn
+
+-}
 class Categorized token => Tokenized token p | p -> token where
   {- | Any single token. -}
   anyToken :: p
+  anyToken = tokenClass anyToken
 
   {- | A single specified `token`. -}
   token :: token -> p
-  default token
-    :: (p ~ q token token, Choice q, Cochoice q)
-    => token -> p
-  token = satisfy . token
+  token = tokenClass . token
 
   {- | A single token which is `oneOf` a set.
 
   > prop> token x = oneOf [x]
-  
+
   -}
   oneOf :: Foldable f => f token -> p
-  default oneOf
-    :: (p ~ q token token, Choice q, Cochoice q, Foldable f)
-    => f token -> p
-  oneOf = satisfy . oneOf
+  oneOf = tokenClass . oneOf
 
   {- | A single token which is `notOneOf` a set.
-  
+
   > prop> anyToken = notOneOf []
-  
+
   -}
   notOneOf :: Foldable f => f token -> p
-  default notOneOf
-    :: (p ~ q token token, Choice q, Cochoice q, Foldable f)
-    => f token -> p
-  notOneOf = satisfy . notOneOf
+  notOneOf = tokenClass . notOneOf
 
   {- | A single token which is `asIn` a category. -}
   asIn :: Categorize token -> p
-  default asIn
-    :: (p ~ q token token, Choice q, Cochoice q)
-    => Categorize token -> p
-  asIn = satisfy . asIn
+  asIn = tokenClass . asIn
 
   {- | A single token which is `notAsIn` a category. -}
   notAsIn :: Categorize token -> p
-  default notAsIn
-    :: (p ~ q token token, Choice q, Cochoice q)
-    => Categorize token -> p
-  notAsIn = satisfy . notAsIn
+  notAsIn = tokenClass . notAsIn
+
+  {- | A single token in a t'TokenClass'.
+  When `Tokenized` is a `DisjunctiveMonoid`,
+  then `tokenClass` is expected to act homomorphically on disjunction.
+
+  > prop> falseP = tokenClass falseP
+  > prop> tokenClass x >|< tokenClass y = tokenClass (x >|< y)
+
+  Likewise, when `Tokenized` is `Control.Applicative.Alternative`,
+
+  > prop> empty = tokenClass falseP
+  > prop> tokenClass x <|> tokenClass y = tokenClass (x >|< y)
+
+  -}
+  tokenClass :: TokenClass token -> p
 
 {- | A single token that satisfies a predicate. -}
 satisfy
@@ -133,117 +143,6 @@ tokens
   => f a -> p s s
 tokens = foldr ((>:<) . token) asEmpty
 
--- instances
-instance Categorized token => Tokenized token (token -> Bool) where
-  anyToken _ = True
-  token = (==)
-  -- Tokens are collected into a `Set` once, & tested logarithmically.
-  oneOf xs = (`Set.member` members) where members = Set.fromList (toList xs)
-  notOneOf xs = (`Set.notMember` members)
-    where members = Set.fromList (toList xs)
-  asIn = lmap categorize . (==)
-  notAsIn = lmap categorize . (/=)
-instance Tokenized token (f token)
-  => Tokenized token (Joker f token token) where
-    anyToken = Joker (anyToken @token)
-    token = Joker . token @token
-    oneOf = Joker . oneOf @token
-    notOneOf = Joker . notOneOf @token
-    asIn = Joker . asIn @token
-    notAsIn = Joker . notAsIn @token
-instance Tokenized Char (ReadP Char) where
-  anyToken = ReadP.get
-  token = ReadP.char
-  oneOf = ReadP.satisfy . oneOf
-  notOneOf = ReadP.satisfy . notOneOf
-  asIn = ReadP.satisfy . asIn
-  notAsIn = ReadP.satisfy . notAsIn
-instance (Categorized token, Arbitrary token) => Tokenized token (Gen token) where
-  anyToken = arbitrary @token
-  token = pure
-  oneOf = Gen.elements . toList
-  notOneOf xs = arbitrary `Gen.suchThat` (`notElem` xs)
-  asIn cat = arbitrary `Gen.suchThat` ((==) cat . categorize)
-  notAsIn cat = arbitrary `Gen.suchThat` ((/=) cat . categorize)
-instance (RandomGen g, Monad m, Categorized token, Random token)
-  => Tokenized token (StateT g m token) where
-  anyToken = state random
-  token = pure
-  oneOf xs = do
-    let ys = toList xs
-    i <- state (randomR (0, length ys - 1))
-    pure (ys !! i)
-  notOneOf xs = iterateUntil (`notElem` xs) anyToken
-  asIn cat = iterateUntil ((== cat) . categorize) anyToken
-  notAsIn cat = iterateUntil ((/= cat) . categorize) anyToken
-
-{- | A token examination, by the tokens it accepts, & the alternatives
-of an algebra, whose fixed point is t'TokenClass'. Both t'TokenClass'es &
-`Control.Lens.Grammar.RegEx.RegEx`pressions are algebras over it.
--}
-data TokenExam token alg
-  = OneOf (Set token)
-  | NotOneOf (Set token) (CategoryTest token)
-  {- | Two or more alternatives, none of them alternatives,
-  in the order they're written.
-  -}
-  | Alternate alg alg [alg]
-
-failExam :: TokenExam token alg
-failExam = OneOf Set.empty
-
-passExam :: TokenExam token alg
-passExam = NotOneOf Set.empty (AndNotAsIn Set.empty)
-
-isFailExam :: TokenExam token alg -> Bool
-isFailExam (OneOf xs) = Set.null xs
-isFailExam _ = False
-
-isPassExam :: TokenExam token alg -> Bool
-isPassExam (NotOneOf xs (AndNotAsIn ys)) = Set.null xs && Set.null ys
-isPassExam _ = False
-
--- | The alternatives of an examination of t'TokenClass'es.
-examAlternatives
-  :: TokenExam token (TokenClass token) -> [TokenExam token (TokenClass token)]
-examAlternatives = \case
-  Alternate x y zs -> [exam | TokenClass exam <- x : y : zs]
-  exam -> [exam]
-
-{- | Alternatives, normalized: any which passes every token passes,
-those which fail none are dropped, those of `OneOf` some tokens are one,
-in place of the first, & each is kept once, in order, so that the
-alternatives of alternatives are associative.
--}
-alternatives
-  :: Categorized token
-  => [TokenExam token (TokenClass token)] -> TokenExam token (TokenClass token)
-alternatives exams
-  | any isPassExam exams = passExam
-  | otherwise = case nub (unionOneOfs (filter (not . isFailExam) exams)) of
-      [] -> failExam
-      [exam] -> exam
-      exam0 : exam1 : exams' ->
-        Alternate (TokenClass exam0) (TokenClass exam1) (map TokenClass exams')
-  where
-    unionOneOfs xs = case [tokens' | OneOf tokens' <- xs] of
-      [] -> xs
-      tokenss -> placeFirst (OneOf (Set.unions tokenss)) xs
-    placeFirst union = \case
-      OneOf _ : rest -> union : [x | x <- rest, not (isOneOf x)]
-      x : rest -> x : placeFirst union rest
-      [] -> []
-    isOneOf = \case
-      OneOf _ -> True
-      _ -> False
-
-{- | `CategoryTest`s for `Categorized` tokens,
-taken in conjunction with `NotOneOf` some `Set` of tokens.
--}
-data CategoryTest token
-  = AndAsIn (Categorize token)
-  | AndNotAsIn (Set (Categorize token))
-
 {- | t'TokenClass' forms a `Tokenized` `BooleanAlgebra`,
 such that the following invariants hold.
 
@@ -255,49 +154,64 @@ such that the following invariants hold.
 > prop> notP . asIn = notAsIn
 > prop> notP . notAsIn = asIn
 
-t'TokenClass' is the fixed point algebra of t'TokenExam'.
+A t'TokenClass' accepts a token which is one of its `oneOfTokens`,
+or passes one of its `orTokenTests`. Both are sets, since the
+alternatives of a class of tokens have no order.
+The test which every token passes is alone.
+
+>>> falseP :: TokenClass Char
+TokenClass {oneOfTokens = fromList "", orTokenTests = fromList []}
+
+>>> anyToken :: TokenClass Char
+TokenClass {oneOfTokens = fromList "", orTokenTests = fromList [TokenTest {notOneOfTokens = fromList "", andCategoryTest = NotAsIn (fromList [])}]}
+
+>>> token 'a' :: TokenClass Char
+TokenClass {oneOfTokens = fromList "a", orTokenTests = fromList []}
+
+>>> oneOf "ab" :: TokenClass Char
+TokenClass {oneOfTokens = fromList "ab", orTokenTests = fromList []}
+
+>>> notOneOf "ab" :: TokenClass Char
+TokenClass {oneOfTokens = fromList "", orTokenTests = fromList [TokenTest {notOneOfTokens = fromList "ab", andCategoryTest = NotAsIn (fromList [])}]}
+
+>>> asIn UppercaseLetter :: TokenClass Char
+TokenClass {oneOfTokens = fromList "", orTokenTests = fromList [TokenTest {notOneOfTokens = fromList "", andCategoryTest = AsIn UppercaseLetter}]}
+
+>>> notAsIn LowercaseLetter :: TokenClass Char
+TokenClass {oneOfTokens = fromList "", orTokenTests = fromList [TokenTest {notOneOfTokens = fromList "", andCategoryTest = NotAsIn (fromList [LowercaseLetter])}]}
+
+>>> oneOf "ab" >|< notOneOf "xy" :: TokenClass Char
+TokenClass {oneOfTokens = fromList "ab", orTokenTests = fromList [TokenTest {notOneOfTokens = fromList "xy", andCategoryTest = NotAsIn (fromList [])}]}
+
+>>> notOneOf "ab" >&< asIn LowercaseLetter :: TokenClass Char
+TokenClass {oneOfTokens = fromList "", orTokenTests = fromList [TokenTest {notOneOfTokens = fromList "ab", andCategoryTest = AsIn LowercaseLetter}]}
+
 t'TokenClass'es may be understood as normalizations of
 `BooleanAlgebra` expressions generated by `Tokenized`
 expressions.
 -}
-newtype TokenClass token = TokenClass (TokenExam token (TokenClass token))
+data TokenClass token = TokenClass
+  { oneOfTokens :: Set token -- ^ the tokens it passes
+  , orTokenTests :: Set (TokenTest token) -- ^ its tests
+  }
 
--- | Fold a t'TokenClass' by an algebra of its t'TokenExam's.
-foldTokenClass :: (TokenExam token a -> a) -> TokenClass token -> a
-foldTokenClass alg (TokenClass exam) = alg (foldTokenClass alg <$> exam)
-
-{- | `TokenAlgebra` extends `Tokenized` methods to support
-`BooleanAlgebra` operations within a `tokenClass`.
-When a `TokenAlgebra` is a `DisjunctiveMonoid`,
-then `tokenClass` is expected to act homomorphically on disjunction.
-
-> prop> falseP = tokenClass falseP
-> prop> tokenClass x >|< tokenClass y = tokenClass (x >|< y)
-
-Likewise, when a `TokenAlgebra` is `Control.Applicative.Alternative`,
-
-> prop> empty = tokenClass falseP
-> prop> tokenClass x <|> tokenClass y = tokenClass (x >|< y)
-
+{- | A t'TokenTest' passes a token which is not one of its
+`notOneOfTokens`, and passes its `andCategoryTest`.
 -}
-class Tokenized token p => TokenAlgebra token p where
-  tokenClass :: TokenClass token -> p
-  default tokenClass
-    :: (p ~ q token token, Alternator q, Cochoice q)
-    => TokenClass token -> p
-  -- Sets of tokens are tested by `Set.member`, logarithmically,
-  -- rather than by `oneOf`'s & `notOneOf`'s `Foldable`, linearly.
-  tokenClass = foldTokenClass $ \case
-    OneOf chars -> satisfy (`Set.member` chars)
-    NotOneOf chars (AndAsIn cat) ->
-      satisfy ((`Set.notMember` chars) >&< asIn cat)
-    NotOneOf chars (AndNotAsIn cats) ->
-      satisfy ((`Set.notMember` chars) >&< allP notAsIn cats)
-    Alternate p q ps -> foldr1 (>|<) (p : q : ps)
+data TokenTest token = TokenTest
+  { notOneOfTokens :: Set token -- ^ the tokens it fails
+  , andCategoryTest :: CategoryTest token -- ^ its test of categories
+  }
 
-deriving stock instance Generic (TokenExam token alg)
-deriving stock instance Generic1 (TokenExam token)
+{- | `CategoryTest`s for `Categorized` tokens,
+taken in conjunction with a t'TokenTest''s `notOneOfTokens`.
+-}
+data CategoryTest token
+  = AsIn (Categorize token)
+  | NotAsIn (Set (Categorize token))
+
 deriving stock instance Generic (TokenClass token)
+deriving stock instance Generic (TokenTest token)
 deriving stock instance Generic (CategoryTest token)
 deriving stock instance
   (Categorized token, Read token, Read (Categorize token))
@@ -305,120 +219,44 @@ deriving stock instance
 deriving stock instance
   (Categorized token, Show token, Show (Categorize token))
     => Show (TokenClass token)
-deriving newtype instance Categorized token => Eq (TokenClass token)
-deriving newtype instance Categorized token => Ord (TokenClass token)
-deriving newtype instance Categorized token => Tokenized token (TokenClass token)
-deriving newtype instance Categorized token
-  => DisjunctiveMonoid (TokenClass token)
-deriving newtype instance Categorized token => BooleanAlgebra (TokenClass token)
-instance Categorized token
-  => TokenAlgebra token (TokenClass token) where
+deriving stock instance Categorized token => Eq (TokenClass token)
+deriving stock instance Categorized token => Ord (TokenClass token)
+instance Categorized token => Tokenized token (TokenClass token) where
+  anyToken = TokenClass Set.empty (Set.singleton passTest)
+  token x = TokenClass (Set.singleton x) Set.empty
+  oneOf xs = TokenClass (Set.fromList (toList xs)) Set.empty
+  notOneOf xs = classOf Set.empty
+    (Set.singleton (TokenTest (Set.fromList (toList xs)) (NotAsIn Set.empty)))
+  asIn cat = TokenClass Set.empty
+    (Set.singleton (TokenTest Set.empty (AsIn cat)))
+  notAsIn cat = TokenClass Set.empty
+    (Set.singleton (TokenTest Set.empty (NotAsIn (Set.singleton cat))))
   tokenClass = id
-instance Categorized token
-  => TokenAlgebra token (TokenExam token (TokenClass token)) where
-  tokenClass (TokenClass exam) = exam
-instance Categorized token => TokenAlgebra token (token -> Bool) where
-  tokenClass = foldTokenClass . flip $ \x -> \case
-    OneOf xs -> Set.member x xs
-    NotOneOf xs (AndAsIn y) ->
-      Set.notMember x xs && categorize x == y
-    NotOneOf xs (AndNotAsIn ys) ->
-      Set.notMember x xs && Set.notMember (categorize x) ys
-    Alternate p q ps -> any ($ x) (p : q : ps)
-instance TokenAlgebra token (f token)
-  => TokenAlgebra token (Joker f token token) where
-    tokenClass = Joker . tokenClass
-instance TokenAlgebra Char (ReadP Char) where
-  tokenClass = ReadP.satisfy . tokenClass
-instance (Categorized token, Arbitrary token) => TokenAlgebra token (Gen token) where
-  tokenClass = foldTokenClass $ \case
-    OneOf xs -> oneOf xs
-    NotOneOf xs (AndAsIn cat) -> arbitrary `Gen.suchThat`
-      (\x -> x `notElem` xs && categorize x == cat)
-    NotOneOf xs (AndNotAsIn cats) -> arbitrary `Gen.suchThat`
-      (\x -> x `notElem` xs && categorize x `notElem` cats)
-    Alternate p q ps -> Gen.oneof (p : q : ps)
-instance (RandomGen g, Monad m, Categorized token, Random token)
-  => TokenAlgebra token (StateT g m token) where
-  tokenClass = foldTokenClass $ \case
-    OneOf xs -> oneOf xs
-    NotOneOf xs (AndAsIn cat) ->
-      iterateUntil (\x -> x `notElem` xs && categorize x == cat) anyToken
-    NotOneOf xs (AndNotAsIn cats) ->
-      iterateUntil (\x -> x `notElem` xs && categorize x `notElem` cats) anyToken
-    Alternate p q ps -> do
-      i <- state (randomR (0, length ps + 1))
-      (p : q : ps) !! i
-instance Categorized token => Tokenized token (TokenExam token alg) where
-  anyToken = passExam
-  token a = OneOf (Set.singleton a)
-  oneOf as | null as = failExam
-  oneOf as = OneOf (Set.fromList (toList as))
-  notOneOf as | null as = passExam
-  notOneOf as =
-    NotOneOf (Set.fromList (toList as)) (AndNotAsIn Set.empty)
-  asIn cat = NotOneOf Set.empty (AndAsIn cat)
-  notAsIn cat = NotOneOf Set.empty (AndNotAsIn (Set.singleton cat))
-instance Categorized token
-  => DisjunctiveMonoid (TokenExam token (TokenClass token)) where
-  falseP = failExam
-  x >|< y = alternatives (examAlternatives x <> examAlternatives y)
-instance Categorized token
-  => BooleanAlgebra (TokenExam token (TokenClass token)) where
-  trueP = passExam
-  notP exam | isFailExam exam = passExam
-  notP exam | isPassExam exam = failExam
-  notP (Alternate x y zs) =
-    foldr1 (>&<) [notP exam | TokenClass exam <- x : y : zs]
-  notP (OneOf xs) = notOneOf xs
-  notP (NotOneOf xs (AndAsIn y)) = oneOf xs >|< notAsIn y
-  notP (NotOneOf xs (AndNotAsIn ys)) = oneOf xs >|< anyP asIn ys
+instance Categorized token => DisjunctiveMonoid (TokenClass token) where
+  falseP = TokenClass Set.empty Set.empty
+  TokenClass xs ts >|< TokenClass ys us =
+    classOf (Set.union xs ys) (Set.union ts us)
+instance Categorized token => BooleanAlgebra (TokenClass token) where
+  trueP = anyToken
+  notP (TokenClass xs ts) = notOneOf xs >&< allP notTest ts
+    where
+      notTest (TokenTest ys (AsIn cat)) = oneOf ys >|< notAsIn cat
+      notTest (TokenTest ys (NotAsIn cats)) = oneOf ys >|< anyP asIn cats
   x >&< y | x == y = x
-  _ >&< exam | isFailExam exam = failExam
-  exam >&< _ | isFailExam exam = failExam
-  x >&< exam | isPassExam exam = x
-  exam >&< z | isPassExam exam = z
-  x >&< Alternate y z ws =
-    foldr1 (>|<) [x >&< exam | TokenClass exam <- y : z : ws]
-  Alternate x y ws >&< z =
-    foldr1 (>|<) [exam >&< z | TokenClass exam <- x : y : ws]
-  OneOf xs >&< OneOf ys = OneOf (Set.intersection xs ys)
-  OneOf xs >&< NotOneOf ys (AndAsIn z) = OneOf
-    (Set.filter (\x -> categorize x == z) (Set.difference xs ys))
-  NotOneOf xs (AndAsIn y) >&< OneOf zs = OneOf
-    (Set.filter (\z -> categorize z == y) (Set.difference zs xs))
-  OneOf xs >&< NotOneOf ys (AndNotAsIn zs) = OneOf
-    (Set.filter (\x -> categorize x `notElem` zs) (Set.difference xs ys))
-  NotOneOf xs (AndNotAsIn ys) >&< OneOf zs = OneOf
-    (Set.filter (\z -> categorize z `notElem` ys) (Set.difference zs xs))
-  NotOneOf xs (AndAsIn y) >&< NotOneOf ws (AndAsIn z) =
-    if y /= z then failExam else NotOneOf
-      (Set.filter (\x -> categorize x == y) (Set.union xs ws)) (AndAsIn y)
-  NotOneOf xs (AndAsIn y) >&< NotOneOf ws (AndNotAsIn zs) =
-    if y `elem` zs then failExam else NotOneOf
-      (Set.filter (\x -> categorize x == y) (Set.union xs ws)) (AndAsIn y)
-  NotOneOf xs (AndNotAsIn ys) >&< NotOneOf ws (AndAsIn z) =
-    if z `elem` ys then failExam else NotOneOf
-      (Set.filter (\x -> categorize x == z) (Set.union xs ws)) (AndAsIn z)
-  NotOneOf xs (AndNotAsIn ys) >&< NotOneOf ws (AndNotAsIn zs) =
-    let
-      xws = Set.union xs ws
-      yzs = Set.union ys zs
-    in
-      NotOneOf
-        (Set.filter (\x -> categorize x `notElem` yzs) xws)
-        (AndNotAsIn yzs)
+  TokenClass xs ts >&< TokenClass ys us = classOf
+    ( Set.unions $ Set.intersection xs ys
+      : [Set.filter (`passes` u) xs | u <- toList us]
+      <> [Set.filter (`passes` t) ys | t <- toList ts] )
+    ( Set.fromList
+        [v | t <- toList ts, u <- toList us, Just v <- [bothTests t u]] )
+deriving stock instance Categorized token => Eq (TokenTest token)
+deriving stock instance Categorized token => Ord (TokenTest token)
 deriving stock instance
-  (Categorized token, Read token, Read alg, Read (Categorize token))
-    => Read (TokenExam token alg)
+  (Categorized token, Read token, Read (Categorize token))
+    => Read (TokenTest token)
 deriving stock instance
-  (Categorized token, Show token, Show alg, Show (Categorize token))
-    => Show (TokenExam token alg)
-deriving stock instance Functor (TokenExam token)
-deriving stock instance Foldable (TokenExam token)
-deriving stock instance Traversable (TokenExam token)
-deriving stock instance (Categorized token, Eq alg) => Eq (TokenExam token alg)
-deriving stock instance (Categorized token, Ord alg) => Ord (TokenExam token alg)
+  (Categorized token, Show token, Show (Categorize token))
+    => Show (TokenTest token)
 deriving stock instance Categorized token => Eq (CategoryTest token)
 deriving stock instance Categorized token => Ord (CategoryTest token)
 deriving stock instance
@@ -427,3 +265,75 @@ deriving stock instance
 deriving stock instance
   (Categorized token, Show token, Show (Categorize token))
     => Show (CategoryTest token)
+instance Categorized token => Tokenized token (token -> Bool) where
+  anyToken _ = True
+  token = (==)
+  -- Tokens are collected into a `Set` once, & tested logarithmically.
+  oneOf xs = (`Set.member` members) where members = Set.fromList (toList xs)
+  notOneOf xs = (`Set.notMember` members)
+    where members = Set.fromList (toList xs)
+  asIn = lmap categorize . (==)
+  notAsIn = lmap categorize . (/=)
+  tokenClass (TokenClass xs ts) x = Set.member x xs || any (passes x) ts
+instance Tokenized token (f token)
+  => Tokenized token (Joker f token token) where
+    anyToken = Joker (anyToken @token)
+    token = Joker . token @token
+    oneOf = Joker . oneOf @token
+    notOneOf = Joker . notOneOf @token
+    asIn = Joker . asIn @token
+    notAsIn = Joker . notAsIn @token
+    tokenClass = Joker . tokenClass @token
+instance Tokenized Char (ReadP Char) where
+  tokenClass = ReadP.satisfy . tokenClass
+instance (Categorized token, Arbitrary token)
+  => Tokenized token (Gen token) where
+  tokenClass (TokenClass xs ts) = Gen.oneof $
+    [Gen.elements (toList xs) | not (Set.null xs)]
+    <> [arbitrary `Gen.suchThat` (`passes` t) | t <- toList ts]
+instance (RandomGen g, Monad m, Categorized token, Random token)
+  => Tokenized token (StateT g m token) where
+  tokenClass (TokenClass xs ts) = pick $
+    [pick (map pure (toList xs)) | not (Set.null xs)]
+    <> [iterateUntil (`passes` t) (state random) | t <- toList ts]
+    where
+      -- a random alternative; one alternative draws nothing
+      pick alts = do
+        i <- state (randomR (0, length alts - 1))
+        alts !! i
+
+-- The test which every token passes.
+passTest :: TokenTest token
+passTest = TokenTest Set.empty (NotAsIn Set.empty)
+
+-- A class, normalized: the test which every token passes is alone.
+classOf
+  :: Categorized token
+  => Set token -> Set (TokenTest token) -> TokenClass token
+classOf tokens' tests
+  | Set.member passTest tests = TokenClass Set.empty (Set.singleton passTest)
+  | otherwise = TokenClass tokens' tests
+
+-- Whether a token passes a test, not being one of its tokens.
+passes :: Categorized token => token -> TokenTest token -> Bool
+passes x (TokenTest xs test) = Set.notMember x xs && case test of
+  AsIn cat -> categorize x == cat
+  NotAsIn cats -> Set.null cats || Set.notMember (categorize x) cats
+
+-- The test which tokens pass when they pass both, if any can.
+bothTests
+  :: Categorized token
+  => TokenTest token -> TokenTest token -> Maybe (TokenTest token)
+bothTests (TokenTest xs (AsIn y)) (TokenTest ws (AsIn z))
+  | y /= z = Nothing
+  | otherwise = Just $ TokenTest
+      (Set.filter (\x -> categorize x == y) (Set.union xs ws)) (AsIn y)
+bothTests (TokenTest xs (AsIn y)) (TokenTest ws (NotAsIn zs))
+  | Set.member y zs = Nothing
+  | otherwise = Just $ TokenTest
+      (Set.filter (\x -> categorize x == y) (Set.union xs ws)) (AsIn y)
+bothTests test0 test1@(TokenTest _ (AsIn _)) = bothTests test1 test0
+bothTests (TokenTest xs (NotAsIn ys)) (TokenTest ws (NotAsIn zs)) =
+  let yzs = Set.union ys zs in Just $ TokenTest
+    (Set.filter (\x -> Set.notMember (categorize x) yzs) (Set.union xs ws))
+    (NotAsIn yzs)
