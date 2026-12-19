@@ -944,7 +944,7 @@ cfgExprG = ruleRec "cfg-rhs" (\rhs ->
 
 nonterminalG :: Grammar Char String
 nonterminalG = rule "rule-name" $
-  terminal "{" >* someP charG *< terminal "}"
+  terminal "{" >* manyP charG *< terminal "}"
 
 charG :: Grammar Char Char
 charG = rule "char" $
@@ -1017,7 +1017,7 @@ That means that it can generate a self-hosted definition.
 {nat} = [0123456789]+
 {quantifier} = [\*\+\?]|\{\q{nat}(,\q{nat}?)?\}
 {rule-def} = \q{rule-name} = \q{cfg-rhs}
-{rule-name} = \{\q{char}+\}
+{rule-name} = \{\q{char}*\}
 -}
 saratiGrammar :: Grammar Char Sarati
 saratiGrammar = rule "cfg" $ _Sarati . _Bnf >~

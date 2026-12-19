@@ -388,9 +388,9 @@ Sarati adds one new atom form:
 \q{name}
 ```
 
-where `name` is a non-empty sequence of `char` tokens (§2). Two rule names are
-equal if and only if their decoded sequences of Unicode code points are
-identical (for example, `\q{a}` and `\q{\x{61}}` refer to the same rule).
+where `name` is a (possibly empty) sequence of `char` tokens (§2). Two rule
+names are equal if and only if their decoded sequences of Unicode code points
+are identical (for example, `\q{a}` and `\q{\x{61}}` refer to the same rule).
 
 `\q{name}` has atom precedence and may be quantified directly (e.g.
 `\q{digit}+`, `\q{item}{2,4}`, `\q{sign}?`).
@@ -415,7 +415,7 @@ start-expr
   - A document consisting of `U+000A` followed by `{a} = x` has empty start
     expression `ε` and a single (unreachable) named rule `{a} = x`.
 - **Named rule definitions:** Each subsequent line has the form
-  `{name} = rhs`, where `name` is a non-empty sequence of `char` tokens,
+  `{name} = rhs`, where `name` is a (possibly empty) sequence of `char` tokens,
   ` = ` is literally the three-character sequence `U+0020 U+003D U+0020`, and
   `rhs` is a `cfg-rhs` (which **MAY** be empty, defining a rule for `{ε}`).
   - Exact ` = ` spacing is normative because whitespace is significant in
@@ -471,7 +471,7 @@ conforming Sarati document:
 {nat} = [0123456789]+
 {quantifier} = [\*\+\?]|\{\q{nat}(,\q{nat}?)?\}
 {rule-def} = \q{rule-name} = \q{cfg-rhs}
-{rule-name} = \{\q{char}+\}
+{rule-name} = \{\q{char}*\}
 ```
 
 ### 5.6 Parsing Unambiguity
@@ -542,7 +542,7 @@ non-empty `RegSeq`.
 ### 6.3 Level 3: Context-Free Grammars (`Cfg`)
 
 ```
-Name    ::= NonEmpty Σ
+Name    ::= [Σ]
 
 CfgExpr ::= CfgClass ClassAtom
           | NonTerminal Name       -- \q{name}

@@ -391,13 +391,14 @@ kleeneProperties = do
           <> "{number} = \\p{Nd}+\n{product} = \\q{factor}(\\*\\q{factor})*\n"
           <> "{sum} = \\q{product}(\\+\\q{product})*"
         emptyStart = "\n{unused} = a+"
-      for_ ["", "\n", "a", "a\n", arith, arith <> "\n", emptyStart, emptyStart <> "\n"] $
+      for_ ["", "\n", "a", "a\n", "\\q{}", "\\q{}\n{} = a", arith, arith <> "\n", emptyStart, emptyStart <> "\n"] $
         accepts saratiGrammar
       ("" =~ (fromString emptyStart :: Sarati)) `shouldBe` True
       ("a" =~ (fromString emptyStart :: Sarati)) `shouldBe` False
       ("1+2*3" =~ (fromString arith :: Sarati)) `shouldBe` True
       fromString "a\n" `shouldBe` (fromString "a" :: Sarati)
-      for_ ["\\q{}", "\n{} = a", "a\n\n{b} = c", "a\n\n", "\\-", "\\.", "\x2028", "\x202e", "\xd800"] $
+      toList (rule "" (token 'a') :: Sarati) `shouldBe` "\\q{}\n{} = a"
+      for_ ["a\n\n{b} = c", "a\n\n", "\\-", "\\.", "\x2028", "\x202e", "\xd800"] $
         rejects saratiGrammar
       rejects saratiRegGrammar "\\q{foo}"
     it "embeds SaratiChar ⊂ SaratiReg ⊂ Sarati" $ do
