@@ -178,8 +178,7 @@ instance
   , Cons s s token token, Snoc s s token token
   ) => Tokenized token (Parsector s token token) where
     {-# SPECIALISE instance Tokenized Char (Parsector String Char Char) #-}
-    -- The test & failures are made once, rather than for each token.
-    tokenClass test = matches `seq` Parsector (\callback query ->
+    tokenClass test = Parsector (\callback query ->
       let
         stream = parsecStream query
         mode = parsecResult query
@@ -198,17 +197,15 @@ instance
         callback $ case mode of
           -- print mode
           Just tok
-            | matches tok -> replyOk tok (snoc stream tok)
+            | tokenClass test tok -> replyOk tok (snoc stream tok)
             | otherwise -> replyErr
           -- parse mode
           Nothing -> case uncons stream of
             Just (tok, rest)
-              | matches tok -> replyOk tok rest
+              | tokenClass test tok -> replyOk tok rest
               | otherwise -> replyErr
             Nothing -> replyErr)
       where
-        matches :: token -> Bool
-        matches = tokenClass test
         noFailure = mempty
         failure = ParsecFailure test []
 instance BackusNaurForm (Parsector s a b) where

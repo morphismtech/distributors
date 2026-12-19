@@ -184,9 +184,7 @@ instance
     anyToken = Parsor $ maybe
       (maybe empty pure . uncons)
       (\a -> pure . (a,) . flip snoc a)
-    tokenClass cls = matches `seq` satisfy matches
-      where
-        matches = tokenClass cls
+    tokenClass = satisfy . tokenClass
 instance
   ( Categorized a, a ~ Item s, IsList s
   , Cons s s a a, Snoc s s a a
@@ -313,12 +311,8 @@ instance
   ) => Tokenized a (Printor s m a a) where
   {-# SPECIALISE instance Tokenized Char (Printor String Maybe Char Char) #-}
   anyToken = Printor (\b -> pure (b, cons b))
-  -- | The test is made once, rather than for each token.
-  tokenClass test = matches `seq` Printor (\b ->
-    if matches b then pure (b, cons b) else empty)
-    where
-      matches :: a -> Bool
-      matches = tokenClass test
+  tokenClass test = Printor (\b ->
+    if tokenClass test b then pure (b, cons b) else empty)
 instance (a ~ Item s, Cons s s a a, Applicative m)
   => TerminalSymbol a (Printor s m () ()) where
     {-# SPECIALISE instance TerminalSymbol Char (Printor String Maybe () ()) #-}
