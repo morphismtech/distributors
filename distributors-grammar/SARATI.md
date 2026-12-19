@@ -10,11 +10,12 @@ points
 ## 1. Introduction
 
 **Sarati** is a formal language for describing languages over streams of
-Unicode code points. The name derives from the *Sarati* of Rúmil, the earliest
-writing system of the Elves in J. R. R. Tolkien's *The Silmarillion*. It is
+Unicode code points. The name derives from the *sarati* of Rúmil, the earliest
+Elvish writing system in J. R. R. Tolkien's legendarium [Tolkien 1994]. It is
 designed around two goals:
 
-1. **Strict algebraic layering.** Sarati consists of three nested sublanguages:
+1. **Strict algebraic layering.** Following the lower tiers of the Chomsky
+   hierarchy [Chomsky 1959], Sarati consists of three nested sublanguages:
 
    ```
    Character Classes (SaratiChar) ⊂ Regular Grammars (SaratiReg) ⊂ Context-Free Grammars (Sarati)
@@ -38,13 +39,13 @@ designed around two goals:
 ### 1.1 Conformance Terminology
 
 The key words **MUST**, **MUST NOT**, **REQUIRED**, **SHOULD**, **SHOULD NOT**,
-and **MAY** in this document are to be interpreted as described in RFC 2119 and
-RFC 8174 when, and only when, they appear in all capitals.
+and **MAY** in this document are to be interpreted as described in [RFC 2119]
+and [RFC 8174] when, and only when, they appear in all capitals.
 
 ### 1.2 Alphabet, Encoding, and Unicode Version
 
 - The **alphabet** `Σ` is the set of Unicode code points from `U+0000` to
-  `U+10FFFF` inclusive (Unicode Standard §3.4, definition D10). Surrogate code
+  `U+10FFFF` inclusive ([Unicode] §3.4, definition D10). Surrogate code
   points (`U+D800..U+DFFF`) are members of `Σ` so that General Category `Cs`
   (§2.4) is non-empty.
 - A **string** (or *word*) is a finite sequence `w ∈ Σ*`. The empty string is
@@ -53,7 +54,8 @@ RFC 8174 when, and only when, they appear in all capitals.
   whether the *entire* word belongs to the grammar's language. Sarati has no
   implicit substring search and no start/end anchors (`^`, `$`).
 - **Document encoding and normalization:** When stored or transmitted as bytes,
-  a Sarati document **SHOULD** be encoded in UTF-8 without a byte-order mark.
+  a Sarati document **SHOULD** be encoded in UTF-8 [RFC 3629] without a
+  byte-order mark.
   (Because UTF-8 cannot encode raw surrogates, surrogate code points in Sarati
   syntax are always written using `\x{H}` escapes; §2.2.) Implementations
   **MUST NOT** apply Unicode normalization (NFC, NFD, NFKC, or NFKD) to Sarati
@@ -144,7 +146,7 @@ ill-formed and reserved for future versions of Sarati.
 ### 2.4 Unicode General Categories
 
 Sarati recognizes the 30 two-letter `General_Category` short names defined by
-UAX #44 Table 12:
+[UAX #44] Table 12:
 
 | Short | Long name | Short | Long name |
 | --- | --- | --- | --- |
@@ -273,7 +275,7 @@ The complete syntax of SaratiChar, expressed in Sarati itself:
 ## 4. Sublanguage 2: Regular Grammars (SaratiReg)
 
 A **Regular Grammar** describes a regular language `L ⊆ Σ*` of finite strings
-over `Σ`.
+over `Σ` in the regular-expression notation originating with [Kleene 1956].
 
 ### 4.1 Syntax
 
@@ -378,7 +380,8 @@ Extending the rules of §3.2, the complete syntax of SaratiReg:
 ## 5. Sublanguage 3: Context-Free Grammars (Sarati)
 
 A **Context-Free Grammar** describes a context-free language `L ⊆ Σ*` by
-extending regular expressions with named, potentially mutually recursive rules.
+extending regular expressions with named, potentially mutually recursive rules
+in the tradition of Backus–Naur Form [Backus-Naur 1960].
 
 ### 5.1 Nonterminal References
 
@@ -580,7 +583,7 @@ each defined as a **fold** (structural recursion) over the abstract syntax:
    `w =~ G  ⇔  w ∈ ⟦G⟧_Lang`. This is the extensional reference semantics
    (§7.1.1).
 
-2. **Derivational Semantics (Brzozowski Derivatives):**
+2. **Derivational Semantics (Brzozowski Derivatives) [Brzozowski 1964]:**
    Maps a grammar to its nullability `δ(G) ∈ Bool` and token derivatives
    `∂_c(G)` for `c ∈ Σ`, satisfying `w ∈ ⟦∂_c(G)⟧_Lang  ⇔  cw ∈ ⟦G⟧_Lang` and
    `δ(G)  ⇔  ε ∈ ⟦G⟧_Lang`.
@@ -636,7 +639,7 @@ defined relative to a total rule environment `ρ : Name → 𝒫(Σ*)`:
     - `F_R(ρ)(N) = ∅` if `N ∉ dom(R)`
   - Since `(Name → 𝒫(Σ*), ⊆)` is a complete lattice and every grammar
     operation is monotone (in fact Scott-continuous), `F_R` has a unique
-    **least fixed point** `ρ* = lfp(F_R) = ⋃_{k ≥ 0} F_R^k(⊥)`.
+    **least fixed point** `ρ* = lfp(F_R) = ⋃_{k ≥ 0} F_R^k(⊥)` [Tarski 1955].
   - The language of `G` is `⟦G⟧_Lang = ⟦start⟧(ρ*)`.
 
 #### 7.1.2 Language Equivalence
@@ -696,8 +699,8 @@ positive character list `[...]` and finitely many `[^X]`, `[^X\p{C}]`, and
 
 ### 7.3 Laws of SaratiReg (Kleene Algebra)
 
-Under `Lang`, Regular Grammars obey the Kozen axioms of a **Kleene algebra**
-over `( | , [] , · , ε , * )`:
+Under `Lang`, Regular Grammars obey the Kozen axioms [Kozen 1994] of a
+**Kleene algebra** over `( | , [] , · , ε , * )`:
 
 #### 7.3.1 Idempotent Semiring Laws
 
@@ -922,8 +925,8 @@ Empty start expression with an unreachable named rule (valid; denotes `{ε}`):
 
 ### 9.4 Key Differences from PCRE / POSIX Regular Expressions *(informative)*
 
-Readers familiar with PCRE, ECMAScript, or POSIX regular expressions should
-note the following intentional differences in Sarati:
+Readers familiar with PCRE [PCRE2], ECMAScript, or POSIX [POSIX ERE] regular
+expressions should note the following intentional differences in Sarati:
 
 | Feature | PCRE / POSIX | Sarati 1.0 |
 | --- | --- | --- |
@@ -934,3 +937,62 @@ note the following intentional differences in Sarati:
 | `[^#$%\P{Cc}]` | Neither `#`, `$`, `%`, nor non-control | Not in `{#,$,%}` **and** not a control character |
 | Lazy quantifiers | `a*?`, `a+?`, `a??` | None; stacked quantifiers are ill-formed |
 | Nonterminal calls | `(?&name)` / `\g<name>` | `\q{name}` |
+
+---
+
+## 10. References
+
+### 10.1 Normative References
+
+- **[RFC 2119]** S. Bradner, *Key words for use in RFCs to Indicate Requirement
+  Levels*, BCP 14, RFC 2119, IETF, March 1997.
+  https://www.rfc-editor.org/rfc/rfc2119
+- **[RFC 3629]** F. Yergeau, *UTF-8, a transformation format of ISO 10646*,
+  STD 63, RFC 3629, IETF, November 2003.
+  https://www.rfc-editor.org/rfc/rfc3629
+- **[RFC 8174]** B. Leiba, *Ambiguity of Uppercase vs Lowercase in RFC 2119 Key
+  Words*, BCP 14, RFC 8174, IETF, May 2017.
+  https://www.rfc-editor.org/rfc/rfc8174
+- **[UAX #44]** K. Whistler (ed.), *Unicode Standard Annex #44: Unicode
+  Character Database*, The Unicode Consortium.
+  https://www.unicode.org/reports/tr44/
+- **[Unicode]** The Unicode Consortium, *The Unicode Standard*, Mountain View,
+  CA.
+  https://www.unicode.org/versions/latest/
+
+### 10.2 Informative References
+
+- **[Backus-Naur 1960]** J. W. Backus, F. L. Bauer, J. Green, C. Katz,
+  J. McCarthy, P. Naur (ed.), A. J. Perlis, H. Rutishauser, K. Samelson,
+  B. Vauquois, J. H. Wegstein, A. van Wijngaarden, and M. Woodger, *Report on
+  the Algorithmic Language ALGOL 60*, Communications of the ACM, vol. 3, no. 5,
+  pp. 299–314, May 1960.
+  https://doi.org/10.1145/367236.367262
+- **[Brzozowski 1964]** J. A. Brzozowski, *Derivatives of Regular Expressions*,
+  Journal of the ACM, vol. 11, no. 4, pp. 481–494, October 1964.
+  https://doi.org/10.1145/321239.321249
+- **[Chomsky 1959]** N. Chomsky, *On Certain Formal Properties of Grammars*,
+  Information and Control, vol. 2, no. 2, pp. 137–167, June 1959.
+  https://doi.org/10.1016/S0019-9958(59)90362-6
+- **[Kleene 1956]** S. C. Kleene, *Representation of Events in Nerve Nets and
+  Finite Automata*, in C. E. Shannon and J. McCarthy (eds.), *Automata
+  Studies*, Annals of Mathematics Studies, no. 34, pp. 3–41, Princeton
+  University Press, 1956 (originally RAND Corporation Research Memorandum
+  RM-704, December 1951).
+  https://www.rand.org/pubs/research_memoranda/RM704.html
+- **[Kozen 1994]** D. Kozen, *A Completeness Theorem for Kleene Algebras and
+  the Algebra of Regular Events*, Information and Computation, vol. 110, no. 2,
+  pp. 366–390, May 1994.
+  https://doi.org/10.1006/inco.1994.1037
+- **[PCRE2]** P. Hazel, *PCRE2 — Perl-Compatible Regular Expressions*.
+  https://www.pcre.org/
+- **[POSIX ERE]** IEEE Std 1003.1 (POSIX.1), *Base Definitions, Chapter 9:
+  Regular Expressions*, IEEE & The Open Group.
+  https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap09.html
+- **[Tarski 1955]** A. Tarski, *A Lattice-Theoretical Fixpoint Theorem and Its
+  Applications*, Pacific Journal of Mathematics, vol. 5, no. 2, pp. 285–309,
+  June 1955.
+  https://doi.org/10.2140/pjm.1955.5.285
+- **[Tolkien 1994]** J. R. R. Tolkien (edited by C. Tolkien), *The War of the
+  Jewels*, *The History of Middle-earth*, vol. XI, HarperCollins, London, 1994
+  (Part Four, "Quendi and Eldar", Appendix D, p. 396).
