@@ -25,8 +25,7 @@ arithGrammar = ruleRec "arith" sumG
       sepWith "*" (chain1 Left _Mul) (factorG arith)
     factorG arith = rule "factor" $
       number >|< terminal "(" >* arith *< terminal ")"
-    number = rule "number" $
-      _Num . iso show read >? someP (asIn @Char DecimalNumber)
+    number = rule "number" $ _Num >? decGrammar
 
 arithExamples :: [(Arith, String)]
 arithExamples =

@@ -15,10 +15,8 @@ makeNestedPrisms ''LenVec
 
 lenvecGrammar :: CtxGrammar Char LenVec
 lenvecGrammar = _LenVec >? P.do
-  let
-    numberG = iso show read >~ someP (asIn @Char DecimalNumber)
-    vectorG n = sepWith "," (exactly n) numberG
-  len <- numberG             -- bonds to _LenVec
+  let vectorG n = sepWith "," (exactly n) decGrammar
+  len <- decGrammar          -- bonds to _LenVec
   terminal ";"               -- doesn't bond
   vectorG (fromIntegral len) -- bonds to _LenVec
 

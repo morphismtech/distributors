@@ -37,8 +37,7 @@ exprGrammar = ruleRec "expr" $ \expr ->
   let
     atom = rule "atom" $
       nat >|< terminal "(" >* expr *< terminal ")"
-    nat = rule "nat" $
-      _Nat . iso show read >? someP (asIn @Char DecimalNumber)
+    nat = rule "nat" $ _Nat >? decGrammar
   in withOperators
     [ [ Postfix _Fac (terminal "!") ]
     , [ Infix RightAssoc _Exp (terminal "^") ]
@@ -73,8 +72,7 @@ powGrammar = ruleRec "pow" $ \e ->
   let
     atom = rule "atom" $
       nat >|< terminal "(" >* e *< terminal ")"
-    nat = rule "nat" $
-      _Nat . iso show read >? someP (asIn @Char DecimalNumber)
+    nat = rule "nat" $ _Nat >? decGrammar
   in sepWith "^" (chain1 Right _Exp) atom
 
 powExamples :: [(Expr, String)]
@@ -93,8 +91,7 @@ leftGrammar = ruleRec "expr" $ \expr ->
   let
     atom = rule "atom" $
       nat >|< terminal "(" >* expr *< terminal ")"
-    nat = rule "nat" $
-      _Nat . iso show read >? someP (asIn @Char DecimalNumber)
+    nat = rule "nat" $ _Nat >? decGrammar
   in withOperators
     [ [ Infix LeftAssoc _Mul (terminal "*"), Infix LeftAssoc _Div (terminal "/") ]
     , [ Infix LeftAssoc _Add (terminal "+"), Infix LeftAssoc _Sub (terminal "-") ]

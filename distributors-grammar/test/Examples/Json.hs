@@ -95,8 +95,7 @@ jsonGrammar = rule "json" elementG
       ]
 
     -- number = decimal natural number
-    numberG = rule "number" $
-      iso show read >~ someP (asIn @Char DecimalNumber)
+    numberG = rule "number" decGrammar
 
     -- Simplified: zero or more whitespace characters
     ws = rule "ws" $

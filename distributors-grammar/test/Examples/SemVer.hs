@@ -34,13 +34,12 @@ makeNestedPrisms ''SemVer
 --   identifier = [0-9A-Za-z-]+
 semverGrammar :: RegGrammar Char SemVer
 semverGrammar = _SemVer
-  >?  numberG
-  >*< terminal "." >* numberG
-  >*< terminal "." >* numberG
+  >?  decGrammar
+  >*< terminal "." >* decGrammar
+  >*< terminal "." >* decGrammar
   >*< optionP _Empty (terminal "-" >* identifiersG)
   >*< optionP _Empty (terminal "+" >* identifiersG)
   where
-    numberG = iso show read >~ someP (asIn @Char DecimalNumber)
     identifiersG = sepWith "." (atLeast 1) (someP charG)
     charG = asIn LowercaseLetter
       >|< asIn UppercaseLetter
@@ -51,15 +50,14 @@ semverGrammar = _SemVer
 semverCtxGrammar :: CtxGrammar Char SemVer
 semverCtxGrammar = _SemVer >? P.do
   let
-    numberG = iso show read >~ someP (asIn @Char DecimalNumber)
     identifiersG = sepWith "." (atLeast 1) (someP charG)
     charG = asIn LowercaseLetter
       >|< asIn UppercaseLetter
       >|< asIn DecimalNumber
       >|< token '-'
-  _ <- numberG
-  _ <- terminal "." >* numberG
-  _ <- terminal "." >* numberG
+  _ <- decGrammar
+  _ <- terminal "." >* decGrammar
+  _ <- terminal "." >* decGrammar
   _ <- optionP _Empty (terminal "-" >* identifiersG)
   optionP _Empty (terminal "+" >* identifiersG)
 

@@ -39,6 +39,15 @@ module Control.Lens.Grammar
   , monadG
     -- * Utility
   , putStringLn
+    -- * Numeric
+  , digitsGrammar
+  , signedGrammar
+  , intAtBaseGrammar
+  , binGrammar
+  , octGrammar
+  , decGrammar
+  , hexGrammar
+  , floatGrammar
     -- * Re-exports
   , module X
   ) where
@@ -52,7 +61,7 @@ import Control.Lens.Grammar.RegEx
 import Control.Lens.Grammar.Token
 import Control.Lens.Grammar.Symbol
 import Data.Bifunctor.Joker
-import Data.Char (chr, digitToInt, ord)
+import Data.Char (chr, digitToInt, intToDigit, ord)
 import qualified Data.Map.Strict as Map
 import Data.Maybe hiding (mapMaybe)
 import Data.Monoid
@@ -64,11 +73,13 @@ import Data.Profunctor.Monadic as X
 import Data.Profunctor.Monoidal
 import Data.Profunctor.Grammar
 import Data.Profunctor.Grammar.Parsector
+import Data.Ratio ((%))
 import qualified Data.Set as Set
 import Data.String
 import Data.Void (Void)
 import GHC.Exts
-import Numeric (showHex)
+import Numeric (showFloat, showHex)
+import Numeric.Natural (Natural)
 import Prelude hiding (filter)
 import Text.ParserCombinators.ReadP (ReadP, readP_to_S)
 import Witherable
@@ -148,13 +159,12 @@ Now we can build a `RegGrammar` for @SemVer@ using the "idiom" style of
 >>> :{
 semverGrammar :: RegGrammar Char SemVer
 semverGrammar = _SemVer
-  >?  numberG
-  >*< terminal "." >* numberG
-  >*< terminal "." >* numberG
+  >?  decGrammar
+  >*< terminal "." >* decGrammar
+  >*< terminal "." >* decGrammar
   >*< optionP _Empty (terminal "-" >* identifiersG)
   >*< optionP _Empty (terminal "+" >* identifiersG)
   where
-    numberG = iso show read >~ someP (asIn @Char DecimalNumber)
     identifiersG = sepWith "." (atLeast 1) (someP charG)
     charG = asIn LowercaseLetter
       >|< asIn UppercaseLetter
@@ -199,7 +209,7 @@ You can generate a t'SaratiReg' from a `RegGrammar`
 with `Control.Lens.Grammar.saratiRegG`.
 
 >>> putStringLn (saratiRegG semverGrammar)
-\p{Nd}+.\p{Nd}+.\p{Nd}+(-(-|\p{Lu}|\p{Ll}|\p{Nd})+(.(-|\p{Lu}|\p{Ll}|\p{Nd})+)*)?(\+(-|\p{Lu}|\p{Ll}|\p{Nd})+(.(-|\p{Lu}|\p{Ll}|\p{Nd})+)*)?
+[0123456789]+.[0123456789]+.[0123456789]+(-(-|\p{Lu}|\p{Ll}|\p{Nd})+(.(-|\p{Lu}|\p{Ll}|\p{Nd})+)*)?(\+(-|\p{Lu}|\p{Ll}|\p{Nd})+(.(-|\p{Lu}|\p{Ll}|\p{Nd})+)*)?
 
 You can also generate parsers and printers.
 
@@ -273,8 +283,7 @@ arithGrammar = ruleRec "arith" sumG
       sepWith "*" (chain1 Left _Mul) (factorG arith)
     factorG arith = rule "factor" $
       numberG >|< terminal "(" >* arith *< terminal ")"
-    numberG = rule "number" $
-      _Num . iso show read >? someP (asIn @Char DecimalNumber)
+    numberG = rule "number" $ _Num >? decGrammar
 :}
 
 We can generate grammar strings, printers and parsers from @arithGrammar@.
@@ -283,7 +292,7 @@ We can generate grammar strings, printers and parsers from @arithGrammar@.
 \q{arith}
 {arith} = \q{sum}
 {factor} = \q{number}|\(\q{arith}\)
-{number} = \p{Nd}+
+{number} = [0123456789]+
 {product} = \q{factor}(\*\q{factor})*
 {sum} = \q{product}(\+\q{product})*
 >>> [x | (x,"") <- parseG arithGrammar "1+2*3+4"]
@@ -321,7 +330,7 @@ _Sub = prism' (uncurry Sub) (\case Sub x y -> Just (x,y); _ -> Nothing)
 exprGrammar :: Grammar Char Expr
 exprGrammar = ruleRec "expr" $ \expr ->
   let atom = rule "atom" $ nat >|< terminal "(" >* expr *< terminal ")"
-      nat  = rule "nat"  $ _Nat . iso show read >? someP (asIn @Char DecimalNumber)
+      nat  = rule "nat"  $ _Nat >? decGrammar
   in withOperators
     [ [ Postfix _Fac (terminal "!") ]
     , [ Infix RightAssoc _Exp (terminal "^") ]
@@ -388,10 +397,8 @@ _LenVec = iso (\LenVec {..} -> (length, vector)) (\(length, vector) -> LenVec {.
 >>> :{
 lenvecGrammar :: CtxGrammar Char LenVec
 lenvecGrammar = _LenVec >? P.do
-  let
-    numberG = iso show read >~ someP (asIn @Char DecimalNumber)
-    vectorG n = sepWith "," (exactly n) numberG
-  len <- numberG             -- bonds to _LenVec
+  let vectorG n = sepWith "," (exactly n) decGrammar
+  len <- decGrammar          -- bonds to _LenVec
   terminal ";"               -- doesn't bond
   vectorG (fromIntegral len) -- bonds to _LenVec
 :}
@@ -817,7 +824,7 @@ data Quant
   = QOpt
   | QStar
   | QPlus
-  | QBounds Int (Maybe Int)
+  | QBounds Natural (Maybe Natural)
 
 quantifierG :: Grammar Char Quant
 quantifierG = rule "quantifier" $ orP
@@ -829,7 +836,7 @@ quantifierG = rule "quantifier" $ orP
     *< terminal "}"
   ]
   where
-    natG = rule "nat" $ iso show read >~ someP (oneOf "0123456789")
+    natG = rule "nat" decGrammar
     qOpt = prism' (const QOpt) (\case QOpt -> Just (); _ -> Nothing)
     qStar = prism' (const QStar) (\case QStar -> Just (); _ -> Nothing)
     qPlus = prism' (const QPlus) (\case QPlus -> Just (); _ -> Nothing)
@@ -863,7 +870,10 @@ splitQuant = \case
   KleeneOpt rex -> (rex, Just QOpt)
   KleeneStar rex -> (rex, Just QStar)
   KleenePlus rex -> (rex, Just QPlus)
-  KleeneQuant lo hi rex -> (rex, Just (QBounds lo hi))
+  KleeneQuant lo hi rex ->
+    ( rex
+    , Just (QBounds (fromIntegral (max 0 lo)) (fromIntegral . max 0 <$> hi))
+    )
   rex -> (rex, Nothing)
 
 applyQuant :: Eq rule => (RegEx Char rule, Maybe Quant) -> RegEx Char rule
@@ -872,7 +882,11 @@ applyQuant (rex, mq) = case mq of
   Just QOpt -> optK rex
   Just QStar -> starK rex
   Just QPlus -> plusK rex
-  Just (QBounds lo hi) -> quantK lo hi rex
+  Just (QBounds lo hi)
+    | maybe False (lo >) hi -> falseP
+    | otherwise -> quantK (clampInt lo) (clampInt <$> hi) rex
+  where
+    clampInt n = fromIntegral (min n (fromIntegral (maxBound :: Int)))
 
 {- | `saratiRegGrammar` is a context-free `Grammar` for t'SaratiReg's.
 It can't be a `RegGrammar`, since t'SaratiReg's include parenthesization.
@@ -1260,6 +1274,200 @@ to string-like interfaces such as t'SaratiChar', t'SaratiReg' and t'Sarati'.
 -}
 putStringLn :: (IsList string, Item string ~ Char) => string -> IO ()
 putStringLn = putStrLn . toList
+
+{- | Non-empty sequence of ASCII decimal digits,
+corresponding to `Numeric.lexDigits`.
+
+>>> saratiRegG digitsGrammar
+"[0123456789]+"
+>>> parsecResult (parsecG digitsGrammar "0123abc")
+Just "0123"
+>>> ($ "") <$> printG digitsGrammar "0123" :: Maybe String
+Just "0123"
+-}
+digitsGrammar :: RegGrammar Char String
+digitsGrammar = someP (oneOf "0123456789")
+
+{- | Add an optional leading @-@ sign to an unsigned numeric grammar,
+corresponding to `Numeric.readSigned` and `Numeric.showSigned`.
+
+>>> saratiRegG (signedGrammar (decGrammar @Integer))
+"-?[0123456789]+"
+>>> ($ "") <$> printG (signedGrammar (decGrammar @Integer)) (-42) :: Maybe String
+Just "-42"
+>>> parsecResult (parsecG (signedGrammar (decGrammar @Integer)) "-42")
+Just (-42)
+-}
+signedGrammar
+  :: (Ord a, Num a, TerminalSymbol Char (p () ()), Distributor p)
+  => p a a -> p a a
+signedGrammar posG = iso toSigned fromSigned >~
+  optionalP (terminal "-") >*< posG
+  where
+    fromSigned (Just (), n) = negate n
+    fromSigned (Nothing, n) = n
+    toSigned n
+      | n < 0 = (Just (), negate n)
+      | otherwise = (Nothing, n)
+
+{- | Unsigned integral grammar in an arbitrary radix @>= 2@,
+corresponding to `Numeric.readInt` and `Numeric.showIntAtBase`.
+Returns `falseP` if the radix is less than @2@, and refuses to print
+negative numbers.
+
+>>> let d3 = orP [only i >? terminal (show i) | i <- [0 .. 2]]
+>>> let base3 = intAtBaseGrammar @Integer 3 d3
+>>> ($ "") <$> printG base3 42 :: Maybe String
+Just "1120"
+>>> parsecResult (parsecG base3 "1120")
+Just 42
+-}
+intAtBaseGrammar
+  :: (Integral a, Alternator p)
+  => a -- ^ radix (must be @>= 2@)
+  -> p Int Int -- ^ digit grammar
+  -> p a a
+intAtBaseGrammar base digitG
+  | base < 2 = falseP
+  | otherwise = prism' fromDigits toDigits >? someP digitG
+  where
+    fromDigits = foldl' (\acc d -> acc * base + fromIntegral d) 0
+    toDigits n
+      | n < 0 = Nothing
+      | n == 0 = Just [0]
+      | otherwise = Just (go n [])
+      where
+        go 0 acc = acc
+        go m acc = case quotRem m base of
+          (q, r) -> go q (fromIntegral r : acc)
+
+-- | Single digit grammar for a radix @b <= 16@ over the given characters.
+baseDigitG :: Int -> String -> RegGrammar Char Int
+baseDigitG b cs = prism' digitToInt
+  (\n -> if n >= 0 && n < b then Just (intToDigit n) else Nothing)
+  >? oneOf cs
+
+{- | Unsigned binary integer grammar,
+corresponding to `Numeric.readBin` and `Numeric.showBin`.
+
+>>> saratiRegG (binGrammar @Integer)
+"[01]+"
+>>> ($ "") <$> printG (binGrammar @Integer) 42 :: Maybe String
+Just "101010"
+>>> parsecResult (parsecG (binGrammar @Integer) "101010")
+Just 42
+-}
+binGrammar :: Integral a => RegGrammar Char a
+binGrammar = intAtBaseGrammar 2 (baseDigitG 2 "01")
+
+{- | Unsigned octal integer grammar,
+corresponding to `Numeric.readOct` and `Numeric.showOct`.
+
+>>> saratiRegG (octGrammar @Integer)
+"[01234567]+"
+>>> ($ "") <$> printG (octGrammar @Integer) 42 :: Maybe String
+Just "52"
+>>> parsecResult (parsecG (octGrammar @Integer) "52")
+Just 42
+-}
+octGrammar :: Integral a => RegGrammar Char a
+octGrammar = intAtBaseGrammar 8 (baseDigitG 8 "01234567")
+
+{- | Unsigned decimal integer grammar,
+corresponding to `Numeric.readDec` and `Numeric.showInt`.
+
+>>> saratiRegG (decGrammar @Integer)
+"[0123456789]+"
+>>> ($ "") <$> printG (decGrammar @Integer) 42 :: Maybe String
+Just "42"
+>>> parsecResult (parsecG (decGrammar @Integer) "0042")
+Just 42
+-}
+decGrammar :: Integral a => RegGrammar Char a
+decGrammar = intAtBaseGrammar 10 (baseDigitG 10 "0123456789")
+
+{- | Unsigned hexadecimal integer grammar (case-insensitive on parse,
+lowercase on print), corresponding to `Numeric.readHex` and `Numeric.showHex`.
+
+>>> saratiRegG (hexGrammar @Integer)
+"[0123456789ABCDEFabcdef]+"
+>>> ($ "") <$> printG (hexGrammar @Integer) 255 :: Maybe String
+Just "ff"
+>>> parsecResult (parsecG (hexGrammar @Integer) "FF")
+Just 255
+-}
+hexGrammar :: Integral a => RegGrammar Char a
+hexGrammar = intAtBaseGrammar 16 $ orP
+  [ baseDigitG 16 "0123456789abcdef"
+  , prism' digitToInt (const Nothing) >? oneOf "ABCDEF"
+  ]
+
+{- | Unsigned floating-point grammar in decimal or scientific notation,
+corresponding to `Numeric.readFloat` and `Numeric.showFloat`.
+Refuses to print negative values, @NaN@, or infinities.
+
+>>> saratiRegG (floatGrammar @Double)
+"[0123456789]+(.[0123456789]+)?([Ee][\\+-]?[0123456789]+)?"
+>>> ($ "") <$> printG (floatGrammar @Double) 3.14 :: Maybe String
+Just "3.14"
+>>> parsecResult (parsecG (floatGrammar @Double) "1.5e-2")
+Just 1.5e-2
+-}
+floatGrammar :: forall a. RealFloat a => RegGrammar Char a
+floatGrammar = prism' fromParts toParts >?
+  digitsGrammar
+    >*< optionalP (terminal "." >* digitsGrammar)
+    >*< optionalP (expMarker >* (optSign >*< digitsGrammar))
+  where
+    expMarker = orP
+      [ only () >? terminal "e"
+      , prism' (const ()) (const Nothing) >? terminal "E"
+      ]
+    optSign = orP
+      [ only True >? terminal "-"
+      , prism' (const False) (const Nothing) >? terminal "+"
+      , only False >? oneP
+      ]
+    toParts x
+      | isNaN x || isInfinite x || x < 0 = Nothing
+      | otherwise = Just (splitFloat (showFloat (abs x) ""))
+    splitFloat str =
+      let
+        (mantissa, expRest) = break (\c -> c == 'e' || c == 'E') str
+        (intPart, fracRest) = break (== '.') mantissa
+        mFrac = case fracRest of
+          '.' : ds | not (null ds) -> Just ds
+          _ -> Nothing
+        mExp = case expRest of
+          _ : '-' : ds -> Just (True, ds)
+          _ : '+' : ds -> Just (False, ds)
+          _ : ds -> Just (False, ds)
+          [] -> Nothing
+      in (intPart, (mFrac, mExp))
+    fromParts (intPart, (mFrac, mExp)) =
+      let
+        parseDec = foldl' (\acc c -> acc * 10 + toInteger (digitToInt c)) 0
+        rawExp = case mExp of
+          Nothing -> 0
+          Just (neg, ds) ->
+            let n = parseDec ds in if neg then negate n else n
+        fracLen = toInteger (maybe 0 length mFrac)
+        sig0 = dropWhile (== '0') (intPart <> fromMaybe "" mFrac)
+        (zeros, sigRev) = span (== '0') (reverse sig0)
+        sig = reverse sigRev
+        effExp = rawExp - fracLen + toInteger (length zeros)
+        numSig = toInteger (length sig)
+        (minB, maxB) = floatRange (undefined :: a)
+        digitsB = toInteger (floatDigits (undefined :: a))
+      in case sig of
+        [] -> 0
+        _
+          | effExp + numSig - 1 > toInteger maxB -> 1 / 0
+          | effExp + numSig < toInteger minB - digitsB - 2 -> 0
+          | effExp >= 0 ->
+              fromRational (fromInteger (parseDec sig * 10 ^ effExp))
+          | otherwise ->
+              fromRational (parseDec sig % (10 ^ negate effExp))
 
 instance IsList SaratiChar where
   type Item SaratiChar = Char
