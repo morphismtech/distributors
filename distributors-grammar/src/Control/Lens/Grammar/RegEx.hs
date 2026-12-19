@@ -80,7 +80,9 @@ instance (Categorized token, Eq rule) => Semigroup (RegEx token rule) where
 instance (Categorized token, Eq rule)
   => DisjunctiveMonoid (RegEx token rule) where
     falseP = Class falseP
-    rex0 >|< rex1 = alternated (alternatives rex0 <> alternatives rex1)
+    rex0 >|< rex1
+      | rex0 == rex1 = rex0
+      | otherwise = alternated (alternatives rex0 <> alternatives rex1)
 instance (Categorized token, Eq rule)
   => KleeneStarAlgebra (RegEx token rule) where
     optK (Class cls) | isFailClass cls = mempty

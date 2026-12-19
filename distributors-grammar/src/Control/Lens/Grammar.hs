@@ -727,14 +727,12 @@ makeNestedPrisms ''Sarati
 >>> putStringLn (saratiG saratiCharGrammar)
 \q{cc}
 {cat} = Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
-{cc} = \q{class}(\|\q{class})*
+{cc} = \q{class-atom}(\|\q{class-atom})*
 {char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Zl|Zp|Cc|Cf|Cs}]|\\\q{char-escape}
 {char-escape} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-special}
 {char-special} = [afnrtv]|x\{\q{hex-code}\}
-{class} = \q{class-one-of}|\q{class-not-one-of}
-{class-category} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
-{class-not-one-of} = \q{class-category}|\[\^\q{char}*\q{class-category}?\]
-{class-one-of} = \q{char}|\[\q{char}*\]
+{class-atom} = \q{char}|\[\q{char}*\]|\q{class-cat}|\[\^\q{char}*\q{class-cat}?\]
+{class-cat} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
 {hex} = [0123456789ABCDEFabcdef]
 {hex-code} = 0+\q{hex-nz}?|\q{hex-nz}
 {hex-nz} = 1(0\q{hex}{0,4}|[123456789ABCDEFabcdef]\q{hex}{0,3})?|[23456789ABCDEFabcdef]\q{hex}{0,4}
@@ -754,7 +752,7 @@ classPieces (TokenClass xs tests)
          | test <- Set.toList tests ]
 
 classG :: Grammar Char (TokenClass Char)
-classG = rule "class" $ orP
+classG = rule "class-atom" $ orP
   [ listedOnly >? classOneOfG
   , testOnly >? classNotOneOfG
   ]
@@ -769,18 +767,18 @@ classG = rule "class" $ orP
               Just (ys, test)
         _ -> Nothing
 
-    classCatG = rule "class-category" $ orP
+    classCatG = rule "class-cat" $ orP
       [ _AsIn >? terminal "\\p{" >* categoryG *< terminal "}"
       , _NotAsIn . from listed >?
           terminal "\\P{" >* sepWith "|" (atLeast 1) categoryG *< terminal "}"
       ]
 
-    classOneOfG = rule "class-one-of" $ orP
+    classOneOfG = orP
       [ onlyOne charG
       , terminal "[" >* (listed ~< manyP charG) *< terminal "]"
       ]
 
-    classNotOneOfG = rule "class-not-one-of" $ orP
+    classNotOneOfG = orP
       [ asEmpty >*< classCatG
       , terminal "[^" >* (listed ~< manyP charG) >*<
           optionP (_NotAsIn . _Empty) classCatG *< terminal "]"
@@ -899,17 +897,15 @@ are a context-free language.
 {char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Zl|Zp|Cc|Cf|Cs}]|\\\q{char-escape}
 {char-escape} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-special}
 {char-special} = [afnrtv]|x\{\q{hex-code}\}
-{class} = \q{class-one-of}|\q{class-not-one-of}
-{class-category} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
-{class-not-one-of} = \q{class-category}|\[\^\q{char}*\q{class-category}?\]
-{class-one-of} = \q{char}|\[\q{char}*\]
+{class-atom} = \q{char}|\[\q{char}*\]|\q{class-cat}|\[\^\q{char}*\q{class-cat}?\]
+{class-cat} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
 {hex} = [0123456789ABCDEFabcdef]
 {hex-code} = 0+\q{hex-nz}?|\q{hex-nz}
 {hex-nz} = 1(0\q{hex}{0,4}|[123456789ABCDEFabcdef]\q{hex}{0,3})?|[23456789ABCDEFabcdef]\q{hex}{0,4}
 {nat} = [0123456789]+
 {quantifier} = [\*\+\?]|\{\q{nat}(,\q{nat}?)?\}
 {rg} = \q{rg-seq}(\|\q{rg-seq})*
-{rg-atom} = \q{class}|\(\q{rg}\)
+{rg-atom} = \q{class-atom}|\(\q{rg}\)
 {rg-expr} = \q{rg-atom}\q{quantifier}?
 {rg-seq} = \q{rg-expr}*
 -}
@@ -1000,17 +996,15 @@ That means that it can generate a self-hosted definition.
 \q{cfg}
 {cat} = Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
 {cfg} = \q{cfg-rhs}(\n\q{rule-def})*\n?
-{cfg-atom} = \\q\q{rule-name}|\q{class}|\(\q{cfg-rhs}\)
+{cfg-atom} = \\q\q{rule-name}|\q{class-atom}|\(\q{cfg-rhs}\)
 {cfg-expr} = \q{cfg-atom}\q{quantifier}?
 {cfg-rhs} = \q{cfg-seq}(\|\q{cfg-seq})*
 {cfg-seq} = \q{cfg-expr}*
 {char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Zl|Zp|Cc|Cf|Cs}]|\\\q{char-escape}
 {char-escape} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-special}
 {char-special} = [afnrtv]|x\{\q{hex-code}\}
-{class} = \q{class-one-of}|\q{class-not-one-of}
-{class-category} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
-{class-not-one-of} = \q{class-category}|\[\^\q{char}*\q{class-category}?\]
-{class-one-of} = \q{char}|\[\q{char}*\]
+{class-atom} = \q{char}|\[\q{char}*\]|\q{class-cat}|\[\^\q{char}*\q{class-cat}?\]
+{class-cat} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
 {hex} = [0123456789ABCDEFabcdef]
 {hex-code} = 0+\q{hex-nz}?|\q{hex-nz}
 {hex-nz} = 1(0\q{hex}{0,4}|[123456789ABCDEFabcdef]\q{hex}{0,3})?|[23456789ABCDEFabcdef]\q{hex}{0,4}
@@ -1022,7 +1016,7 @@ That means that it can generate a self-hosted definition.
 saratiGrammar :: Grammar Char Sarati
 saratiGrammar = rule "cfg" $ _Sarati . _Bnf >~
   cfgExprG >*<
-    (iso Map.toAscList (Map.fromListWith (>|<)) >~ manyP
+    (iso Map.toAscList (Map.fromListWith (flip (>|<))) >~ manyP
       (terminal "\n" >* rule "rule-def"
         (nonterminalG *< terminal " = " >*< cfgExprG)))
   *< mapPrismoid skippedOptional (terminal "\n")
@@ -1065,43 +1059,35 @@ usable as an intermediary for further generators like
 >>> import Data.Tree (drawForest)
 
 @>>> let (forest, _) = parseForest regexMachine "xy|z" in putStr (drawForest (map (fmap show) forest))
-("regex",0,4,"xy|z")
+("rg",0,4,"xy|z")
 |
-`- ("alternate",0,4,"xy|z")
++- ("rg-seq",0,2,"xy")
+|  |
+|  +- ("rg-expr",0,1,"x")
+|  |  |
+|  |  `- ("rg-atom",0,1,"x")
+|  |     |
+|  |     `- ("class-atom",0,1,"x")
+|  |        |
+|  |        `- ("char",0,1,"x")
+|  |
+|  `- ("rg-expr",1,2,"y")
+|     |
+|     `- ("rg-atom",1,2,"y")
+|        |
+|        `- ("class-atom",1,2,"y")
+|           |
+|           `- ("char",1,2,"y")
+|
+`- ("rg-seq",3,4,"z")
    |
-   +- ("sequence",0,2,"xy")
-   |  |
-   |  +- ("expression",0,1,"x")
-   |  |  |
-   |  |  `- ("atom",0,1,"x")
-   |  |     |
-   |  |     `- ("class",0,1,"x")
-   |  |        |
-   |  |        `- ("class-one-of",0,1,"x")
-   |  |           |
-   |  |           `- ("char",0,1,"x")
-   |  |
-   |  `- ("expression",1,2,"y")
-   |     |
-   |     `- ("atom",1,2,"y")
-   |        |
-   |        `- ("class",1,2,"y")
-   |           |
-   |           `- ("class-one-of",1,2,"y")
-   |              |
-   |              `- ("char",1,2,"y")
-   |
-   `- ("sequence",3,4,"z")
+   `- ("rg-expr",3,4,"z")
       |
-      `- ("expression",3,4,"z")
+      `- ("rg-atom",3,4,"z")
          |
-         `- ("atom",3,4,"z")
+         `- ("class-atom",3,4,"z")
             |
-            `- ("class",3,4,"z")
-               |
-               `- ("class-one-of",3,4,"z")
-                  |
-                  `- ("char",3,4,"z")
+            `- ("char",3,4,"z")
 @
 
 -}

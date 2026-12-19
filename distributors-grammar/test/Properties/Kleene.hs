@@ -397,6 +397,8 @@ kleeneProperties = do
       ("a" =~ (fromString emptyStart :: Sarati)) `shouldBe` False
       ("1+2*3" =~ (fromString arith :: Sarati)) `shouldBe` True
       fromString "a\n" `shouldBe` (fromString "a" :: Sarati)
+      toList (fromString "\\q{a}\n{a} = xy\n{a} = z" :: Sarati)
+        `shouldBe` "\\q{a}\n{a} = xy|z"
       toList (rule "" (token 'a') :: Sarati) `shouldBe` "\\q{}\n{} = a"
       for_ ["a\n\n{b} = c", "a\n\n", "\\-", "\\.", "\x2028", "\x202e", "\xd800"] $
         rejects saratiGrammar

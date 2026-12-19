@@ -1,11 +1,11 @@
-module Examples.RegString
-  ( regexExamples
+module Examples.SaratiReg
+  ( saratiRegExamples
   ) where
 
 import Control.Lens.Grammar
 
-regexExamples :: [(SaratiReg, String)]
-regexExamples =
+saratiRegExamples :: [(SaratiReg, String)]
+saratiRegExamples =
   [ (terminal "abc123etc.", "abc123etc.")
   , (terminal "x" <> terminal "y", "xy")
   , (falseP, "[]")

@@ -16,7 +16,7 @@ import Examples.Expression
 import Examples.Json
 import Examples.Lambda
 import Examples.LenVec
-import Examples.RegString
+import Examples.SaratiReg
 import Examples.SemVer
 import Examples.SExpr
 import Properties.Kleene
@@ -24,7 +24,7 @@ import Properties.Varifocal
 
 main :: IO ()
 main = hspec $ do
-  describe "saratiRegGrammar" $ testCfg False regexExamples saratiRegGrammar
+  describe "saratiRegGrammar" $ testCfg False saratiRegExamples saratiRegGrammar
   describe "semverGrammar" $ testCfg True semverExamples semverGrammar
   describe "semverCtxGrammar" $ testCsg True semverExamples semverCtxGrammar
   describe "arithGrammar" $ testCfg True arithExamples arithGrammar

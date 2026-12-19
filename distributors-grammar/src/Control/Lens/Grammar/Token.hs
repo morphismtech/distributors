@@ -298,6 +298,7 @@ instance (RandomGen g, Monad m, Categorized token, Random token)
     <> [iterateUntil (`passes` t) (state random) | t <- toList ts]
     where
       -- a random alternative; one alternative draws nothing
+      pick [a] = a
       pick alts = do
         i <- state (randomR (0, length alts - 1))
         alts !! i

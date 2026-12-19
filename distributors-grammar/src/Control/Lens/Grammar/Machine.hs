@@ -128,7 +128,7 @@ transducer (Bnf start rules) = Transducer
       KleeneOpt _ -> True
       KleenePlus x -> rexNullable nm x
       KleeneQuant lo hi x
-        | maybe False (lo >) hi -> False
+        | maybe False (max 0 lo >) hi -> False
         | otherwise -> lo <= 0 || rexNullable nm x
       Alternate x y zs -> any (rexNullable nm) (x : y : zs)
       Class _ -> False

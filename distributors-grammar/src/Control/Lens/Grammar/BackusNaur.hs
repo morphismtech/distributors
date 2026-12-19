@@ -181,7 +181,7 @@ nullable names = \case
   KleeneOpt _ -> True
   KleenePlus l1 -> nullable names l1
   KleeneQuant lo hi l1
-    | maybe False (lo >) hi -> False
+    | maybe False (max 0 lo >) hi -> False
     | otherwise -> lo <= 0 || nullable names l1
   NonTerminal name -> Set.member name names
 

@@ -261,7 +261,7 @@ The complete syntax of SaratiChar, expressed in Sarati itself:
 {char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Zl|Zp|Cc|Cf|Cs}]|\\\q{char-escape}
 {char-escape} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-special}
 {char-special} = [afnrtv]|x\{\q{hex-code}\}
-{class-atom} = \q{char}|\[\q{char}*\]|\[\^\q{char}*\q{class-cat}?\]|\q{class-cat}
+{class-atom} = \q{char}|\[\q{char}*\]|\q{class-cat}|\[\^\q{char}*\q{class-cat}?\]
 {class-cat} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
 {hex} = [0123456789ABCDEFabcdef]
 {hex-code} = 0+\q{hex-nz}?|\q{hex-nz}
@@ -360,7 +360,7 @@ Extending the rules of §3.2, the complete syntax of SaratiReg:
 {char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Zl|Zp|Cc|Cf|Cs}]|\\\q{char-escape}
 {char-escape} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-special}
 {char-special} = [afnrtv]|x\{\q{hex-code}\}
-{class-atom} = \q{char}|\[\q{char}*\]|\[\^\q{char}*\q{class-cat}?\]|\q{class-cat}
+{class-atom} = \q{char}|\[\q{char}*\]|\q{class-cat}|\[\^\q{char}*\q{class-cat}?\]
 {class-cat} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
 {hex} = [0123456789ABCDEFabcdef]
 {hex-code} = 0+\q{hex-nz}?|\q{hex-nz}
@@ -427,17 +427,17 @@ start-expr
 - **Line separation:** Blank lines after line 1 and multiple trailing `U+000A`
   characters are ill-formed.
 
-### 5.3 Static Well-Formedness
+### 5.3 Rule Definitions
 
-1. **Unique rule names:** A Sarati document **MUST NOT** contain two named
-   rule definitions with the same decoded rule name. Duplicate rule definitions
-   are ill-formed.
+1. **Duplicate rule names:** Multiple rule definitions with the same decoded
+   rule name are permitted and combine by alternation in source order:
+   `{name} = α` followed by `{name} = β` denotes `{name} = α|β`.
 2. **Unbound nonterminals:** A `\q{name}` reference with no corresponding
    `{name} = rhs` definition is permitted and denotes failure (`[]`, i.e., `∅`).
    Implementations **MAY** emit a diagnostic warning for unbound nonterminals
    or unreachable rules.
-3. **Rule order:** The order of named rule lines is not semantically
-   significant.
+3. **Rule order:** The relative order of definitions with distinct rule names
+   is not semantically significant.
 
 ### 5.4 Embedding of SaratiReg
 
@@ -448,22 +448,20 @@ syntactically and semantically.
 
 ### 5.5 Self-Hosted Formal Grammar of Sarati
 
-The context-free outline of Sarati 1.0 (which, together with rule-name
-uniqueness in §5.3, defines all valid Sarati documents), written as a
-conforming Sarati document:
+The complete syntax of Sarati 1.0, written as a conforming Sarati document:
 
 ```sarati
 \q{cfg}
 {cat} = Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
 {cfg} = \q{cfg-rhs}(\n\q{rule-def})*\n?
-{cfg-atom} = \q{class-atom}|\(\q{cfg-rhs}\)|\\q\q{rule-name}
+{cfg-atom} = \\q\q{rule-name}|\q{class-atom}|\(\q{cfg-rhs}\)
 {cfg-expr} = \q{cfg-atom}\q{quantifier}?
 {cfg-rhs} = \q{cfg-seq}(\|\q{cfg-seq})*
 {cfg-seq} = \q{cfg-expr}*
 {char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Zl|Zp|Cc|Cf|Cs}]|\\\q{char-escape}
 {char-escape} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-special}
 {char-special} = [afnrtv]|x\{\q{hex-code}\}
-{class-atom} = \q{char}|\[\q{char}*\]|\[\^\q{char}*\q{class-cat}?\]|\q{class-cat}
+{class-atom} = \q{char}|\[\q{char}*\]|\q{class-cat}|\[\^\q{char}*\q{class-cat}?\]
 {class-cat} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
 {hex} = [0123456789ABCDEFabcdef]
 {hex-code} = 0+\q{hex-nz}?|\q{hex-nz}
@@ -556,8 +554,11 @@ Cfg     ::= Cfg
               }
 ```
 
-Every well-formed document in SaratiChar, SaratiReg, or Sarati parses to a
-**unique** value in `ClassExpr`, `RegExpr`, or `Cfg` respectively. An AST value
+Multiple `{name} = rhs` lines with the same decoded `Name` merge into a single
+`rules` entry by combining their right-hand sides with `CfgAlt` in source order
+(flattening nested `CfgAlt`). Every well-formed document in SaratiChar,
+SaratiReg, or Sarati parses to a **unique** value in `ClassExpr`, `RegExpr`, or
+`Cfg` respectively. An AST value
 is **canonical** if its `Seq` and `Alt` nodes are flattened with no singleton
 wrappers and its `Quantifier` nodes use the normalized forms of §8.2(4).
 
@@ -791,12 +792,10 @@ fixed-point laws:
 A conforming Sarati parser for a given sublanguage **MUST**:
 
 - Accept all strings matching that sublanguage's formal grammar (§3.2, §4.3,
-  or §5.5; and, for Sarati, rule-name uniqueness in §5.3), producing the
-  unique abstract syntax value defined in §6; and
-- Reject all strings that violate the grammar or §5.3 (including `\x{H}` with
+  or §5.5), producing the unique abstract syntax value defined in §6; and
+- Reject all strings that violate the grammar (including `\x{H}` with
   `H > 0x10FFFF`, stacked unparenthesized quantifiers, unknown `\c` escapes,
-  unescaped `Zl`/`Zp`/`Cc`/`Cf`/`Cs` characters, and duplicate rule names in
-  Sarati).
+  and unescaped `Zl`/`Zp`/`Cc`/`Cf`/`Cs` characters).
 
 ### 8.2 Canonical Printing
 

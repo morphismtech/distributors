@@ -173,7 +173,7 @@ test-suite test
       Examples.Json
       Examples.Lambda
       Examples.LenVec
-      Examples.RegString
+      Examples.SaratiReg
       Examples.SemVer
       Examples.SExpr
       Properties.Kleene
