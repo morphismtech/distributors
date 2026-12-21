@@ -24,7 +24,6 @@ module Control.Lens.Grammar.Token
 
 import Control.Lens
 import Control.Lens.PartialIso
-import Control.Monad.Loops (iterateUntil)
 import Data.Bifunctor.Joker
 import Data.Char
 import Data.Foldable
@@ -55,6 +54,9 @@ Categorize Char :: *
 
 >>> categorize 'a'
 LowercaseLetter
+
+A `Char`'s category is that of the version of Unicode which is
+`GHC.Unicode.unicodeVersion`, of the @base@ it's compiled with.
 -}
 class (Ord token, Ord (Categorize token), Enum (Categorize token))
   => Categorized token where
@@ -286,22 +288,38 @@ instance Tokenized token (f token)
     tokenClass = Joker . tokenClass @token
 instance Tokenized Char (ReadP Char) where
   tokenClass = ReadP.satisfy . tokenClass
-instance (Categorized token, Arbitrary token)
+-- | A class without tokens has none to generate, which is an error.
+instance (Categorized token, Bounded token, Enum token, Arbitrary token)
   => Tokenized token (Gen token) where
-  tokenClass (TokenClass xs ts) = Gen.oneof $
-    [Gen.elements (toList xs) | not (Set.null xs)]
-    <> [arbitrary `Gen.suchThat` (`passes` t) | t <- toList ts]
-instance (RandomGen g, Monad m, Categorized token, Random token)
-  => Tokenized token (StateT g m token) where
-  tokenClass (TokenClass xs ts) = pick $
-    [pick (map pure (toList xs)) | not (Set.null xs)]
-    <> [iterateUntil (`passes` t) (state random) | t <- toList ts]
+  tokenClass = sampleClass Gen.oneof arbitrary
+-- | A class without tokens has none to draw, which is an error.
+instance
+  ( RandomGen g, Monad m
+  , Categorized token, Bounded token, Enum token, Random token
+  ) => Tokenized token (StateT g m token) where
+  tokenClass = sampleClass pick (state random)
     where
       -- a random alternative; one alternative draws nothing
+      pick [] = error "tokenClass: no token is in the class"
       pick [a] = a
       pick alts = do
         i <- state (randomR (0, length alts - 1))
         alts !! i
+
+-- A token of a class, by a choice of samples & a sample of any token.
+sampleClass
+  :: (Categorized token, Bounded token, Enum token, Monad m)
+  => ([m token] -> m token) -> m token -> TokenClass token -> m token
+sampleClass choose anySample (TokenClass xs ts) = choose $
+  [choose (map pure (toList xs)) | not (Set.null xs)]
+  <> [retry (10000 :: Int) t | t <- toList ts, not (null (members t))]
+  where
+    members t = [x | x <- [minBound .. maxBound], passes x t]
+    -- Few tokens pass a test which so many samples fail.
+    retry 0 t = choose (map pure (members t))
+    retry n t = do
+      x <- anySample
+      if passes x t then pure x else retry (n - 1) t
 
 -- The test which every token passes.
 passTest :: TokenTest token

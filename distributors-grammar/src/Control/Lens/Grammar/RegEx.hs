@@ -19,7 +19,9 @@ module Control.Lens.Grammar.RegEx
 
 import Control.Lens.Grammar.Symbol
 import Control.Lens.Grammar.Token
-import Data.List (nub)
+import Data.Foldable (asum)
+import Data.List (nub, tails)
+import Data.Maybe (listToMaybe)
 import Data.MemoTrie
 import Data.Monoid.Disjunctive
 import Data.Profunctor
@@ -66,7 +68,7 @@ deriving stock instance
     => Show (RegEx token rule)
 instance (Categorized token, Eq rule)
   => TerminalSymbol token (RegEx token rule) where
-    terminal = foldl (\acc t -> acc <> token t) mempty
+    terminal = sequenced . map token
 instance NonTerminalSymbol (RegEx token String) where
   nonTerminal = NonTerminal
 instance Categorized token => Tokenized token (RegEx token rule) where
@@ -83,6 +85,10 @@ instance (Categorized token, Eq rule)
     rex0 >|< rex1
       | rex0 == rex1 = rex0
       | otherwise = alternated (alternatives rex0 <> alternatives rex1)
+{- | Quantifiers are kept as they're written, so `quantK`'s laws which
+replicate, unroll, add or multiply counts hold up to matching,
+rather than `==`: @quantK 2 (Just 2) x@ is @x{2}@, but @x <> x@ is @xx@.
+-}
 instance (Categorized token, Eq rule)
   => KleeneStarAlgebra (RegEx token rule) where
     optK (Class cls) | isFailClass cls = mempty
@@ -211,13 +217,12 @@ sequenced rexes
       Class cls -> isFailClass cls
       _ -> False
     rewrite xs = maybe xs rewrite (step xs)
-    step = \case
-      [] -> Nothing
-      xs@(x : rest) -> case once xs of
-        Just xs' -> Just xs'
-        Nothing -> (x :) <$> step rest
-    -- a rule applying at the start of the items
-    once = \case
+    -- a rule applying at the first of the items where one does
+    step xs = asum
+      [ (take n xs <>) <$> once stars n rest
+      | (n, rest) <- zip [0 ..] (init (tails xs)) ]
+      where stars = starred xs
+    once stars n = \case
       KleeneStar b : KleeneStar b' : rest | b == b' ->
         Just (KleeneStar b : rest)
       KleenePlus b : KleeneStar b' : rest | b == b' ->
@@ -232,20 +237,19 @@ sequenced rexes
       KleenePlus b : rest | not (null (items b))
         , Just rest' <- after (items b) rest ->
         Just (items b <> (KleenePlus b : rest'))
-      xs | Just (b, rest) <- starred xs -> Just (KleenePlus b : rest)
-      _ -> Nothing
+      xs -> listToMaybe
+        [ KleenePlus b : rest
+        | (start, b, rest) <- stars
+        , start == n, items b == take (length (items b)) xs ]
     -- the rest of the items after a prefix of them
     after prefix xs
       | prefix == take (length prefix) xs = Just (drop (length prefix) xs)
       | otherwise = Nothing
-    -- items which a repetition of them follows
-    starred xs = case [ (b, rest)
-      | n <- [1 .. length xs - 1]
-      , KleeneStar b : rest <- [drop n xs]
-      , items b == take n xs
-      ] of
-      found : _ -> Just found
-      [] -> Nothing
+    -- repetitions, by where their items would start to precede them
+    starred xs =
+      [ (n - length (items b), b, rest)
+      | (n, KleeneStar b : rest) <- zip [0 :: Int ..] (tails xs)
+      , not (null (items b)) ]
 
 -- | The alternatives of an alternation, with the empty word for an option.
 alternatives :: RegEx token rule -> [RegEx token rule]

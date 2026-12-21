@@ -79,7 +79,6 @@ import Data.String
 import Data.Void (Void)
 import GHC.Exts
 import Numeric (showFloat, showHex)
-import Numeric.Natural (Natural)
 import Prelude hiding (filter)
 import Text.ParserCombinators.ReadP (ReadP, readP_to_S)
 import Witherable
@@ -611,6 +610,14 @@ they support Kleene and counted quantifiers.
 >>> quantK 2 (Just 4) rex
 "(ab|c){2,4}"
 
+Counts are read up to @1000@, the maximum of this implementation of Sarati,
+& a quantifier with greater counts prints as a sequence of those.
+
+>>> fromString "a{1001}" :: SaratiReg
+"[]"
+>>> quantK 2500 (Just 2500) (token 'a') :: SaratiReg
+"(a{1000}){2}a{500}"
+
 Like other regular expression languages, t'SaratiReg's support
 character classes.
 
@@ -822,7 +829,11 @@ data Quant
   = QOpt
   | QStar
   | QPlus
-  | QBounds Natural (Maybe Natural)
+  | QBounds Int (Maybe Int)
+
+-- The greatest count which is read, a power of ten, for `quantifierG`.
+maxCount :: Int
+maxCount = 1000
 
 quantifierG :: Grammar Char Quant
 quantifierG = rule "quantifier" $ orP
@@ -834,7 +845,20 @@ quantifierG = rule "quantifier" $ orP
     *< terminal "}"
   ]
   where
-    natG = rule "nat" decGrammar
+    natG = rule "nat" $ orP
+      [ zeroOrPadded >? someP (token '0') >*< optionalP natNzG
+      , nonZero >? natNzG
+      ]
+    -- fewer digits than the greatest count, or its own
+    natNzG = rule "nat-nz" $
+      _Cons >? oneOf ['1' .. '9']
+        >*< mapPrismoid (atMost (length (show maxCount) - 2))
+          (oneOf ['0' .. '9'])
+      >|< tokens (show maxCount)
+    zeroOrPadded = prism'
+      (\(_, ds) -> maybe 0 read ds)
+      (\n -> if n == 0 then Just ("0", Nothing) else Nothing)
+    nonZero = prism' read (\n -> if n > 0 then Just (show n) else Nothing)
     qOpt = prism' (const QOpt) (\case QOpt -> Just (); _ -> Nothing)
     qStar = prism' (const QStar) (\case QStar -> Just (); _ -> Nothing)
     qPlus = prism' (const QPlus) (\case QPlus -> Just (); _ -> Nothing)
@@ -860,18 +884,38 @@ alternativesOf = \case
 itemsOf :: RegEx Char rule -> [RegEx Char rule]
 itemsOf = \case
   SeqEmpty -> []
-  Sequence rex0 rex1 rexes -> rex0 : rex1 : rexes
+  Sequence rex0 rex1 rexes -> concatMap countedItems (rex0 : rex1 : rexes)
+  rex -> countedItems rex
+
+-- A quantifier by those with counts up to `maxCount`, whose sums are its own.
+countedItems :: RegEx Char rule -> [RegEx Char rule]
+countedItems = \case
+  KleeneQuant lo hi rex
+    | lo > maxCount || maybe False (> maxCount) hi ->
+        times lo rex <> maybe [KleeneStar rex] (\n -> upTo (n - lo) rex) hi
   rex -> [rex]
+  where
+    times n rex
+      | n <= 0 = []
+      | n == 1 = itemsOf rex
+      | n <= maxCount = [KleeneQuant n (Just n) rex]
+      | otherwise =
+          times (n `div` maxCount) (KleeneQuant maxCount (Just maxCount) rex)
+            <> times (n `mod` maxCount) rex
+    upTo n rex
+      | n <= 0 = []
+      | n == 1 = [KleeneOpt rex]
+      | n <= maxCount = [KleeneQuant 0 (Just n) rex]
+      | otherwise =
+          times (n `div` maxCount) (KleeneQuant 0 (Just maxCount) rex)
+            <> upTo (n `mod` maxCount) rex
 
 splitQuant :: RegEx Char rule -> (RegEx Char rule, Maybe Quant)
 splitQuant = \case
   KleeneOpt rex -> (rex, Just QOpt)
   KleeneStar rex -> (rex, Just QStar)
   KleenePlus rex -> (rex, Just QPlus)
-  KleeneQuant lo hi rex ->
-    ( rex
-    , Just (QBounds (fromIntegral (max 0 lo)) (fromIntegral . max 0 <$> hi))
-    )
+  KleeneQuant lo hi rex -> (rex, Just (QBounds (max 0 lo) (max 0 <$> hi)))
   rex -> (rex, Nothing)
 
 applyQuant :: Eq rule => (RegEx Char rule, Maybe Quant) -> RegEx Char rule
@@ -880,11 +924,7 @@ applyQuant (rex, mq) = case mq of
   Just QOpt -> optK rex
   Just QStar -> starK rex
   Just QPlus -> plusK rex
-  Just (QBounds lo hi)
-    | maybe False (lo >) hi -> falseP
-    | otherwise -> quantK (clampInt lo) (clampInt <$> hi) rex
-  where
-    clampInt n = fromIntegral (min n (fromIntegral (maxBound :: Int)))
+  Just (QBounds lo hi) -> quantK lo hi rex
 
 {- | `saratiRegGrammar` is a context-free `Grammar` for t'SaratiReg's.
 It can't be a `RegGrammar`, since t'SaratiReg's include parenthesization.
@@ -902,7 +942,8 @@ are a context-free language.
 {hex} = [0123456789ABCDEFabcdef]
 {hex-code} = 0+\q{hex-nz}?|\q{hex-nz}
 {hex-nz} = 1(0\q{hex}{0,4}|[123456789ABCDEFabcdef]\q{hex}{0,3})?|[23456789ABCDEFabcdef]\q{hex}{0,4}
-{nat} = [0123456789]+
+{nat} = 0+\q{nat-nz}?|\q{nat-nz}
+{nat-nz} = [123456789][0123456789]{0,2}|1000
 {quantifier} = [\*\+\?]|\{\q{nat}(,\q{nat}?)?\}
 {rg} = \q{rg-seq}(\|\q{rg-seq})*
 {rg-atom} = \q{class-atom}|\(\q{rg}\)
@@ -1008,7 +1049,8 @@ That means that it can generate a self-hosted definition.
 {hex} = [0123456789ABCDEFabcdef]
 {hex-code} = 0+\q{hex-nz}?|\q{hex-nz}
 {hex-nz} = 1(0\q{hex}{0,4}|[123456789ABCDEFabcdef]\q{hex}{0,3})?|[23456789ABCDEFabcdef]\q{hex}{0,4}
-{nat} = [0123456789]+
+{nat} = 0+\q{nat-nz}?|\q{nat-nz}
+{nat-nz} = [123456789][0123456789]{0,2}|1000
 {quantifier} = [\*\+\?]|\{\q{nat}(,\q{nat}?)?\}
 {rule-def} = \q{rule-name} = \q{cfg-rhs}
 {rule-name} = \{\q{char}*\}
@@ -1283,6 +1325,12 @@ corresponding to `Numeric.readSigned` and `Numeric.showSigned`.
 Just "-42"
 >>> parsecResult (parsecG (signedGrammar (decGrammar @Integer)) "-42")
 Just (-42)
+
+The least value of a bounded type, whose negation is itself,
+is printed & parsed too, so long as the unsigned grammar does so.
+
+>>> ($ "") <$> printG (signedGrammar (decGrammar @Int)) minBound :: Maybe String
+Just "-9223372036854775808"
 -}
 signedGrammar
   :: (Ord a, Num a, TerminalSymbol Char (p () ()), Distributor p)
@@ -1299,7 +1347,9 @@ signedGrammar posG = iso toSigned fromSigned >~
 {- | Unsigned integral grammar in an arbitrary radix @>= 2@,
 corresponding to `Numeric.readInt` and `Numeric.showIntAtBase`.
 Returns `falseP` if the radix is less than @2@, and refuses to print
-negative numbers.
+negative numbers, except the least of a bounded type, whose negation is itself.
+That prints as its absolute value, which parses as it, so that
+`signedGrammar` can print it.
 
 >>> let d3 = orP [only i >? terminal (show i) | i <- [0 .. 2]]
 >>> let base3 = intAtBaseGrammar @Integer 3 d3
@@ -1319,13 +1369,13 @@ intAtBaseGrammar base digitG
   where
     fromDigits = foldl' (\acc d -> acc * base + fromIntegral d) 0
     toDigits n
-      | n < 0 = Nothing
+      | n < 0 && negate n /= n = Nothing
       | n == 0 = Just [0]
       | otherwise = Just (go n [])
       where
         go 0 acc = acc
         go m acc = case quotRem m base of
-          (q, r) -> go q (fromIntegral r : acc)
+          (q, r) -> go q (abs (fromIntegral r) : acc)
 
 -- | Single digit grammar for a radix @b <= 16@ over the given characters.
 baseDigitG :: Int -> String -> RegGrammar Char Int

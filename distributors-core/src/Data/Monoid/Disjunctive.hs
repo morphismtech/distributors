@@ -199,6 +199,10 @@ class (Monoid k, DisjunctiveMonoid k) => KleeneStarAlgebra k where
 
   > prop> quantK a b x <> quantK c d x = quantK (a + c) ((+) <$> b <*> d) x
   > prop> quantK a b (quantK c d x) = quantK (a * c) ((*) <$> b <*> d) x, for @c <= 1@, @b == Just a@, or @a > 0@ & @d == Nothing@
+
+  That product of bounds is @Just 0@ if either is, even if the other is
+  @Nothing@. An algebra of expressions, rather than of languages, may
+  satisfy the laws of more than one copy up to its languages, not by `==`.
   -}
   quantK :: Int -> Maybe Int -> k -> k
   quantK lo hi x

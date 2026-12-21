@@ -419,13 +419,22 @@ unreachableRules et =
 However since t'TokenClass'es can resolve to infinite sets of tokens,
 and the relevant case of `Char` tokens while not infinite is huge,
 it samples tokens in an `Applicative` `Tokenized` functor.
+Tokens are `Bounded` & `Enum`, to tell which classes have any,
+since the others have no words.
 -}
 languageSample
-  :: (Tokenized token (f token), Applicative f)
+  :: ( Bounded token, Enum token
+     , Tokenized token (f token), Applicative f
+     )
   => Transducer token -- ^ transducer
   -> f [[token]]
-languageSample et = sequenceA (fmap sampleWord classWords)
+languageSample transducer0 = sequenceA (fmap sampleWord classWords)
   where
+
+    -- States which lead to no word would be searched without end.
+    et = transducer0
+      { transducerRelations = IntMap.restrictKeys
+          (transducerRelations transducer0) (productiveStates transducer0) }
 
     classWords = enumerateByLength [(0, [], initialChart et)] Set.empty
 
@@ -453,6 +462,30 @@ languageSample et = sequenceA (fmap sampleWord classWords)
       [ (j + 1, cls : revWord, nextChart)
       | (cls, nextChart) <- scanClassOptions et j chart
       ]
+
+-- States from which some tokens lead to the end of the start or a rule.
+productiveStates
+  :: (Categorized token, Bounded token, Enum token)
+  => Transducer token -> IntSet
+productiveStates et = grow (IntSet.singleton 0)
+  where
+    grow states
+      | states' == states = states
+      | otherwise = grow states'
+      where
+        states' = states <> IntMap.keysSet (IntMap.filter leads relations)
+        leadOn = not . IntSet.disjoint states
+        leads = \case
+          TransitionTokenClass _ ds -> leadOn ds
+          TransitionNonTerminal name ds -> leadOn ds && ruleLeads name
+          EmitNonTerminal _ -> True
+        ruleLeads name = case Map.lookup name (transducerRules et) of
+          Just (firsts, isNull) -> isNull || leadOn firsts
+          Nothing -> False
+    relations = IntMap.filter hasTokens (transducerRelations et)
+    hasTokens = \case
+      TransitionTokenClass cls _ -> any (=~ cls) [minBound .. maxBound]
+      _ -> True
 
 initialChart
   :: Transducer token

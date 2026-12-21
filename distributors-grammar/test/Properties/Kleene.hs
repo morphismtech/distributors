@@ -4,13 +4,17 @@ module Properties.Kleene (kleeneProperties) where
 
 import Control.Lens.Grammar
 import Control.Monad (replicateM)
+import Control.Monad.State (evalState)
 import Data.Char (isControl, toUpper)
 import Data.Foldable (for_)
+import Data.Int (Int8)
 import Data.List (inits, tails)
+import Data.Maybe (isNothing)
 import Data.String (fromString)
 import Data.Void (Void)
 import GHC.Exts (fromList, toList)
 import qualified Numeric
+import System.Random (mkStdGen)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSize, modifyMaxSuccess, prop)
 import Test.QuickCheck
@@ -166,11 +170,73 @@ kleeneProperties = do
       (x <> mempty) == x
     prop "(x <> y) <> z = x <> (y <> z)" $ \(x :: RegEx Char Void) y z ->
       (x <> y) <> z === x <> (y <> z)
+    prop "(x <> y) <> z = x <> (y <> z), over two tokens" $
+      forAll twoTokenRegEx $ \x -> forAll twoTokenRegEx $ \y ->
+        forAll twoTokenRegEx $ \z -> (x <> y) <> z === x <> (y <> z)
+    it "x <> starK x = plusK x, after & before other items" $
+      toList (SaratiReg (terminal "xyab" <> starK (terminal "ab") <> terminal "z"))
+        `shouldBe` "xy(ab)+z"
+    -- Within a time limit, as building them took quartic time.
+    it "builds long sequences promptly" $ once $ within 5000000 $
+      let long = take 2000 (cycle ['a' .. 'z'])
+      in conjoin
+        [ toList (SaratiReg (terminal long)) === long
+        , toList (SaratiReg (foldMap token long)) === long
+        , toList (fromString long :: SaratiReg) === long
+        ]
     prop "(x >|< y) >|< z = x >|< (y >|< z)" $ \(x :: RegEx Char Void) y z ->
       ((x >|< y) >|< z) === (x >|< (y >|< z))
     prop "TokenClass: (x >|< y) >|< z = x >|< (y >|< z)" $
       \(x :: TokenClass Char) y z ->
         ((x >|< y) >|< z) === (x >|< (y >|< z))
+  describe "quantK, up to matching" $ modifyMaxSize (const 6) $ do
+    let
+      matchesAs :: RegEx Char String -> RegEx Char String -> Property
+      matchesAs x y = conjoin
+        [ counterexample w ((w =~ x) === (w =~ y))
+        | n <- [0 .. 4], w <- replicateM n "ab" ]
+      bounds = do
+        lo <- choose (0, 3)
+        hi <- elements [Nothing, Just lo, Just (lo + 1), Just (lo + 2)]
+        pure (lo, hi)
+      -- no times without a bound is no times
+      times (Just 0) _ = Just 0
+      times _ (Just 0) = Just 0
+      times b d = (*) <$> b <*> d
+    prop "quantK n (Just n) x = mconcat (replicate n x)" $
+      forAll twoTokenRegEx $ \x -> forAll (choose (0, 4)) $ \n ->
+        quantK n (Just n) x `matchesAs` mconcat (replicate n x)
+    prop "quantK (n + 1) hi x = x <> quantK n (subtract 1 <$> hi) x" $
+      forAll twoTokenRegEx $ \x -> forAll bounds $ \(n, hi) ->
+        quantK (n + 1) hi x `matchesAs` (x <> quantK n (subtract 1 <$> hi) x)
+    prop "quantK a b x <> quantK c d x = quantK (a + c) (b + d) x" $
+      forAll twoTokenRegEx $ \x ->
+        forAll bounds $ \(a, b) -> forAll bounds $ \(c, d) ->
+          (quantK a b x <> quantK c d x)
+            `matchesAs` quantK (a + c) ((+) <$> b <*> d) x
+    prop "quantK a b (quantK c d x) = quantK (a * c) (b * d) x, in between" $
+      forAll twoTokenRegEx $ \x ->
+        forAll bounds $ \(a, b) -> forAll bounds $ \(c, d) ->
+          c <= 1 || b == Just a || (a > 0 && isNothing d) ==>
+            quantK a b (quantK c d x) `matchesAs` quantK (a * c) (times b d) x
+  describe "languageSample" $ do
+    let
+      machine :: String -> Transducer Char
+      machine = transducer . runSarati . fromString
+      noSeparator = "[^\\x{2028}\\p{Zl}]"
+      noCategory = toList (SaratiReg (tokenClass (allP notAsIn [minBound ..])))
+      -- Within a time limit, as sampling a class without tokens hung.
+      samples pattern matches = it (show pattern) $ once $ within 5000000 $
+        forAll (languageSample (machine pattern)) matches
+          .&&. matches (evalState (languageSample (machine pattern)) (mkStdGen 1))
+    describe "has no words by a class without tokens, or by endless rules" $ do
+      for_ [noSeparator, noCategory, "a*" <> noSeparator, "\\q{s}\n{s} = a\\q{s}"] $
+        \pattern -> samples pattern (=== [])
+      for_ ["b|" <> noSeparator, "b|a+" <> noSeparator] $
+        \pattern -> samples pattern (=== ["b"])
+    describe "samples rare categories" $ do
+      samples "\\p{Zl}" (=== ["\x2028"])
+      samples "\\p{Cs}" (\ws -> map (map categorize) ws === [[Surrogate]])
   describe "Prismoids act on KleeneStarAlgebras, by Grammor" $ do
     let grammor = Grammor :: RegEx Char Void -> Grammor (RegEx Char Void) Char Char
     prop "mapPrismoid (atLeast 1) (Grammor x) = Grammor (plusK x)" $ \(x :: RegEx Char Void) ->
@@ -380,11 +446,36 @@ kleeneProperties = do
       toList (fromString "a{0,}" :: SaratiReg) `shouldBe` "a*"
       toList (fromString "a{1,}" :: SaratiReg) `shouldBe` "a+"
       toList (fromString "(a+)*" :: SaratiReg) `shouldBe` "(a+)*"
-      toList (fromString "a{18446744073709551617,18446744073709551616}" :: SaratiReg)
-        `shouldBe` "[]"
-      toList (fromString "a{18446744073709551617}" :: SaratiReg)
-        `shouldBe` ("a{" <> show (maxBound :: Int) <> "}")
       for_ ["a*+", "a??", "a{2}*"] $ rejects saratiRegGrammar
+    it "reads counts up to 1000, & rejects those above" $ do
+      for_ [0 .. 1010 :: Int] $ \n ->
+        parsesFull saratiRegGrammar ("a{" <> show n <> "}")
+          `shouldBe` [SaratiReg (quantK n (Just n) (token 'a')) | n <= 1000]
+      for_ ["a{000}", "a{0001000}", "a{0,1000}", "a{1000,}", "a{1000,0}"] $ \s -> do
+        accepts saratiRegGrammar s
+        accepts saratiGrammar s
+      for_
+        [ "a{01001}", "a{2,1001}", "a{1001,}", "a{1001,2}", "a{10000}"
+        , "a{18446744073709551617}", "a{2,18446744073709551617}"
+        , "a{18446744073709551617,18446744073709551616}"
+        ] $ \s -> do
+          rejects saratiRegGrammar s
+          rejects saratiGrammar s
+    it "prints counts above 1000 by those it reads" $ do
+      let
+        counted lo hi = SaratiReg (quantK lo hi (token 'a'))
+      toList (counted 1000 (Just 1000)) `shouldBe` "a{1000}"
+      toList (counted 2500 (Just 2500)) `shouldBe` "(a{1000}){2}a{500}"
+      toList (counted 2500 Nothing) `shouldBe` "(a{1000}){2}a{500}a*"
+      toList (counted 0 (Just 2500)) `shouldBe` "(a{0,1000}){2}a{0,500}"
+      toList (counted 1000 (Just 1001)) `shouldBe` "a{1000}a?"
+      toList (counted 2000001 (Just 2000001))
+        `shouldBe` "((a{1000}){1000}){2}a"
+      toList (SaratiReg (starK (quantK 1001 (Just 1001) (terminal "ab"))))
+        `shouldBe` "((ab){1000}ab)*"
+      for_ [1000 .. 1004] $ \n ->
+        (replicate n 'a' =~ reparsed (counted 1001 (Just 1003)))
+          `shouldBe` (1001 <= n && n <= 1003)
     it "accepts bare start, empty start, optional final LF, and rejects bad CFG" $ do
       let
         arith = "\\q{sum}\n{factor} = \\q{number}|\\(\\q{sum}\\)\n"
@@ -463,6 +554,16 @@ kleeneProperties = do
         in printed === Just (show n)
           .&&. (printed >>= parsecFull g) === Just n
           .&&. parsecStream (unparsecG g n "") === show n
+    it "signedGrammar round-trips every Int8, & the least Int" $ do
+      let
+        signed :: Integral a => RegGrammar Char a
+        signed = signedGrammar decGrammar
+      for_ [minBound .. maxBound :: Int8] $ \n -> do
+        printFull signed n `shouldBe` Just (show n)
+        parsecFull signed (show n) `shouldBe` Just n
+        parsecStream (unparsecG signed n "") `shouldBe` show n
+      printFull signed (minBound :: Int) `shouldBe` Just (show (minBound :: Int))
+      printFull (signedGrammar hexGrammar) (minBound :: Int8) `shouldBe` Just "-80"
     prop "floatGrammar round-trips non-negative finite Doubles" $
       \(NonNegative (x :: Double)) -> not (isNaN x || isInfinite x) ==>
         let
