@@ -75,7 +75,11 @@ instance Categorized token => Tokenized token (RegEx token rule) where
   tokenClass = Class
 instance (Categorized token, Eq rule) => Monoid (RegEx token rule) where
   mempty = SeqEmpty
--- | Sequences are associative, as items normalized by `sequenced`.
+{- | Sequences are associative up to matching, as items normalized by
+`sequenced`, & up to `==` unless regrouping changes which repetition absorbs
+an item: @(a* <> a) <> b+(ab+)*@ is @a+b+(ab+)*@,
+but @a* <> (a <> b+(ab+)*)@ is @a*(ab+)+@.
+-}
 instance (Categorized token, Eq rule) => Semigroup (RegEx token rule) where
   rex0 <> rex1 = sequenced (items rex0 <> items rex1)
 -- | Alternatives are associative, as normalized by `alternated`.
@@ -201,7 +205,8 @@ items = \case
 * @b* b*@ to @b*@, & @b+ b*@ & @b* b+@ to @b+@,
 * @b+ B@ to @B b+@, & @b+ b+@ to @B b+@,
 
-so that sequences of sequences are associative.
+so that sequences of sequences are associative up to matching, & up to `==`
+unless regrouping changes which repetition absorbs an item.
 -}
 sequenced
   :: (Categorized token, Eq rule)

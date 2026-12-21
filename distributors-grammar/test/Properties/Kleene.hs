@@ -170,9 +170,15 @@ kleeneProperties = do
       (x <> mempty) == x
     prop "(x <> y) <> z = x <> (y <> z)" $ \(x :: RegEx Char Void) y z ->
       (x <> y) <> z === x <> (y <> z)
-    prop "(x <> y) <> z = x <> (y <> z), over two tokens" $
+    -- Not up to `==`, as regrouping can change which repetition absorbs
+    -- an item: (a* <> a) <> b+(ab+)* is a+b+(ab+)*, but
+    -- a* <> (a <> b+(ab+)*) is a*(ab+)+.
+    prop "(x <> y) <> z = x <> (y <> z), over two tokens, up to matching" $
       forAll twoTokenRegEx $ \x -> forAll twoTokenRegEx $ \y ->
-        forAll twoTokenRegEx $ \z -> (x <> y) <> z === x <> (y <> z)
+        forAll twoTokenRegEx $ \z -> conjoin
+          [ counterexample w
+              ((w =~ ((x <> y) <> z)) === (w =~ (x <> (y <> z))))
+          | n <- [0 .. 6 :: Int], w <- replicateM n "ab" ]
     it "x <> starK x = plusK x, after & before other items" $
       toList (SaratiReg (terminal "xyab" <> starK (terminal "ab") <> terminal "z"))
         `shouldBe` "xy(ab)+z"
