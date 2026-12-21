@@ -51,8 +51,8 @@ instance Categorized token
     word =~ et = acceptsChart n chart
       where
         (n, chart) = prefixGen et word
-instance Categorized token
-  => Matching [token] (Bnf (RegEx token String)) where
+instance (name ~ String, Categorized token)
+  => Matching [token] (Bnf name (RegEx token String)) where
     word =~ bnf = word =~ transducer bnf
 instance Categorized token
   => Matching [token] (RegEx token String) where
@@ -104,7 +104,7 @@ A transducer is a form of finite state machine
 that can be run in various ways like
 `=~`, `expectNext`, `languageSample`, `parseForest` & `unreachableRules`.
 -}
-transducer :: Bnf (RegEx token String) -> Transducer token
+transducer :: Bnf String (RegEx token String) -> Transducer token
 transducer (Bnf start rules) = Transducer
   { transducerRelations = IntMap.fromList allStates
   , transducerRules = Map.fromList

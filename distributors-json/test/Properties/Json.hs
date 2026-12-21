@@ -2,6 +2,7 @@
 {-# OPTIONS_GHC -Wno-partial-fields #-}
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PolyKinds #-}
 {-# LANGUAGE RequiredTypeArguments #-}
 module Properties.Json
   ( jsonTypeSpec
@@ -21,8 +22,8 @@ module Properties.Json
 
 import Control.Lens (coerced, only, prism')
 import Control.Lens.Grammar
-  ( ParsecState (..), dimap, falseP, lmap, manyP, optK, optionP, optionalP
-  , parsecG, plusK, rule, someP, starK, unparsecG
+  ( Bnf (..), ParsecState (..), dimap, falseP, lmap, manyP, optK, optionP
+  , optionalP, parsecG, plusK, someP, starK, unparsecG
   , (>*<), (>+<), (>?), (>|<), (>~)
   )
 import Control.Lens.Grammar.Json
@@ -501,7 +502,7 @@ jsonTupleSpec = describe "variadic jsonTuple" $ do
 data Partial = Covered Scientific | Uncovered
   deriving stock (Eq, Show)
 instance Json Partial where
-  json = rule "Partial" $
+  json = jsonTyped $
     prism' Covered (\case Covered n -> Just n; _ -> Nothing) >? json
 
 jsonPrintSpec :: Spec
@@ -611,10 +612,17 @@ jsonTypeSpec = describe "jsonTsDeclarations" $ do
   it "names colliding declarations uniquely" $
     declares (type Collide)
       [ "export type Collide = \
-        \{ named: Point; typed: Properties_Json_Point };"
-      , "export type Point = number;"
-      , "export type Properties_Json_Point = " <> point <> ";"
+        \{ strict: Data_Text_Internal_Text; lazy: Text };"
+      , "export type Data_Text_Internal_Text = string;"
+      , "export type Text = string;"
       ]
+  it "distinguishes types which differ by only their kinds" $ do
+    let
+      kinded :: forall a -> Json a => Int
+      kinded a = Map.size (rulesBnf (jsonType a))
+    kinded (type (Kinded ('[] :: [Type]))) `shouldBe` 1
+    kinded (type (Kinded ('[] :: [Type]), Kinded ('[] :: [Bool])))
+      `shouldBe` 2
   it "names declarations by distinct TypeScript identifiers" $ do
     let pair = "Properties_Json_GHC_Types_Int_Data_Text_Internal_Text"
     declares (type Sanitized)
@@ -663,13 +671,21 @@ data Twice a = Twice a a
   deriving stock (Show, Generic)
 instance (Typeable a, Json a) => Json (Twice a)
 
--- | A named rule and a type, both called @Point@.
-data Collide = Collide {named :: Scientific, typed :: Point}
+-- | Two types, both called @Text@.
+data Collide = Collide {strict :: Text, lazy :: LText.Text}
   deriving stock Show
 instance Json Collide where
   json = jsonTyped $ jsonObject $ Collide
-    <$> lmap named ("named" !: rule "Point" jsonNumber)
-    <*> lmap typed ("typed" !: json)
+    <$> lmap strict ("strict" !: jsonTyped json)
+    <*> lmap lazy ("lazy" !: jsonTyped json)
+
+-- | A type by a type of any kind, which its name doesn't show.
+data Kinded (a :: k) = Kinded
+  deriving stock Show
+instance Json (Kinded ('[] :: [Type])) where
+  json = jsonTyped $ dimap (const ()) (const Kinded) jsonNull
+instance Json (Kinded ('[] :: [Bool])) where
+  json = jsonTyped $ dimap (const ()) (const Kinded) "bools"
 
 {- | Types named by the same identifier, @Int_Text@, & one named @Exclude@,
 which TypeScript declares globally, but which declarations needn't use.
@@ -773,9 +789,13 @@ parseRules = either jsonErrorRules (const []) . jsonParse @a
 -- | Alternative rules, which fail alike.
 newtype Ambiguous = Ambiguous Scientific
 instance Json Ambiguous where
-  json = dimap (\(Ambiguous n) -> n) Ambiguous $
-    rule "A" (jsonObject ("x" !: jsonNumber))
-      >|< rule "B" (jsonObject ("x" !: jsonNumber))
+  json = (coerced >~ json @A) >|< (coerced >~ json @B)
+newtype A = A Scientific
+instance Json A where
+  json = jsonTyped $ coerced >~ jsonObject ("x" !: jsonNumber)
+newtype B = B Scientific
+instance Json B where
+  json = jsonTyped $ coerced >~ jsonObject ("x" !: jsonNumber)
 
 jsonErrorSpec :: Spec
 jsonErrorSpec = describe "jsonParse errors" $ do

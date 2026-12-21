@@ -84,30 +84,31 @@ failBnf :: (BackusNaurForm bnf, DisjunctiveMonoid bnf) => String -> bnf
 failBnf msg = rule msg falseP
 
 {- | A t'Bnf' consists of a distinguished starting rule
-and a map of named rules. When a t'Bnf' supports `NonTerminalSymbol`s,
+and a map of rules by their names, which can be of any `Ord`ered type.
+When a t'Bnf' of `String` names supports `NonTerminalSymbol`s,
 then it supports the `BackusNaurForm` interface
 by replacing recursive calls with `nonTerminal`s.
 
 > prop> ruleRec label f = rule label (f (nonTerminal label))
 
 -}
-data Bnf rule = Bnf
+data Bnf name rule = Bnf
   { startBnf :: rule
-  , rulesBnf :: Map String rule
+  , rulesBnf :: Map name rule
   } deriving stock (Eq, Ord, Show, Read, Functor, Foldable, Traversable)
 
 {- | Lift a rule to a t'Bnf'. -}
-liftBnf0 :: a -> Bnf a
+liftBnf0 :: a -> Bnf name a
 liftBnf0 a = Bnf a Map.empty
 
 {- | Lift a function of rules to t'Bnf's. -}
-liftBnf1 :: Coercible a b => (a -> b) -> Bnf a -> Bnf b
+liftBnf1 :: Coercible a b => (a -> b) -> Bnf name a -> Bnf name b
 liftBnf1 f (Bnf start rules) = Bnf (f start) (fmap coerce rules)
 
 {- | Lift a binary function of rules to t'Bnf's. -}
 liftBnf2
-  :: (Coercible a c, Coercible b c, DisjunctiveMonoid c)
-  => (a -> b -> c) -> Bnf a -> Bnf b -> Bnf c
+  :: (Ord name, Coercible a c, Coercible b c, DisjunctiveMonoid c)
+  => (a -> b -> c) -> Bnf name a -> Bnf name b -> Bnf name c
 liftBnf2 f (Bnf start0 rules0) (Bnf start1 rules1) =
   Bnf (f start0 start1)
     (Map.unionWith (>|<) (fmap coerce rules0) (fmap coerce rules1))
@@ -126,7 +127,8 @@ See Might, Darais & Spiewak, [Parsing With Derivatives]
 -}
 diffB
   :: (Categorized token, HasTrie token, Show token)
-  => [token] -> Bnf (RegEx token String) -> Bnf (RegEx token String)
+  => [token]
+  -> Bnf String (RegEx token String) -> Bnf String (RegEx token String)
 diffB w (Bnf start rules) = Bnf l (Map.union rules (Map.fromList derived))
   where
     -- (matches? w L), short of its final (δ L)
@@ -193,8 +195,8 @@ fixpoint :: Eq a => (a -> a) -> a -> a
 fixpoint f a = let a' = f a in if a' == a then a else fixpoint f a'
 
 -- instances
-instance (DisjunctiveMonoid rule, NonTerminalSymbol rule)
-  => BackusNaurForm (Bnf rule) where
+instance (name ~ String, DisjunctiveMonoid rule, NonTerminalSymbol rule)
+  => BackusNaurForm (Bnf name rule) where
     rule label (Bnf newRule oldRules) = (nonTerminal label)
       {rulesBnf = Map.insertWith (>|<) label newRule oldRules}
     ruleRec label f = rule label (f (nonTerminal label))
@@ -204,13 +206,13 @@ instance (forall x. BackusNaurForm (f x))
     ruleRec name = Joker . ruleRec name . dimap Joker runJoker
 instance BackusNaurForm (ReadP a)
 instance TerminalSymbol token rule
-  => TerminalSymbol token (Bnf rule) where
+  => TerminalSymbol token (Bnf name rule) where
   terminal = liftBnf0 . terminal
 instance NonTerminalSymbol rule
-  => NonTerminalSymbol (Bnf rule) where
+  => NonTerminalSymbol (Bnf name rule) where
   nonTerminal = liftBnf0 . nonTerminal
 instance Tokenized token rule
-  => Tokenized token (Bnf rule) where
+  => Tokenized token (Bnf name rule) where
   anyToken = liftBnf0 anyToken
   token = liftBnf0 . token
   oneOf = liftBnf0 . oneOf
@@ -218,17 +220,19 @@ instance Tokenized token rule
   asIn = liftBnf0 . asIn
   notAsIn = liftBnf0 . notAsIn
   tokenClass = liftBnf0 . tokenClass
-instance KleeneStarAlgebra rule
-  => KleeneStarAlgebra (Bnf rule) where
+instance (Ord name, KleeneStarAlgebra rule)
+  => KleeneStarAlgebra (Bnf name rule) where
   starK = liftBnf1 starK
   plusK = liftBnf1 plusK
   optK = liftBnf1 optK
   quantK lo hi = liftBnf1 (quantK lo hi)
-instance DisjunctiveMonoid rule
-  => DisjunctiveMonoid (Bnf rule) where
+instance (Ord name, DisjunctiveMonoid rule)
+  => DisjunctiveMonoid (Bnf name rule) where
   falseP = liftBnf0 falseP
   (>|<) = liftBnf2 (>|<)
-instance (DisjunctiveMonoid rule, Monoid rule) => Monoid (Bnf rule) where
+instance (Ord name, DisjunctiveMonoid rule, Monoid rule)
+  => Monoid (Bnf name rule) where
   mempty = liftBnf0 mempty
-instance (DisjunctiveMonoid rule, Semigroup rule) => Semigroup (Bnf rule) where
+instance (Ord name, DisjunctiveMonoid rule, Semigroup rule)
+  => Semigroup (Bnf name rule) where
   (<>) = liftBnf2 (<>)

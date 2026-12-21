@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `Bnf` is polymorphic in the type of its rules' names, as `Bnf name rule`.
 - Token classes test their sets of tokens logarithmically, by `Set`, in
   `tokenClass`'s default & in `oneOf` & `notOneOf` of predicates, rather
   than linearly by `Foldable`: parsing the JSON example, whose characters

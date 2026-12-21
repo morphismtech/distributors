@@ -336,6 +336,17 @@ kleeneProperties = do
           ]
       for_ cases $ \(word, rex) ->
         (word =~ rex) `shouldBe` (word =~ liftBnf0 rex)
+  describe "Bnf" $
+    it "combines rules by their names, of any ordered type" $ do
+      let
+        ruled n = Bnf (NonTerminal n) (fromList [(n, token 'a'), (0, token 'b')])
+          :: Bnf Int (RegEx Char Int)
+      ruled 1 >|< ruled 2 `shouldBe` Bnf
+        (NonTerminal 1 >|< NonTerminal 2)
+        (fromList [(0, token 'b'), (1, token 'a'), (2, token 'a')])
+      ruled 1 <> ruled 0 `shouldBe` Bnf
+        (NonTerminal 1 <> NonTerminal 0)
+        (fromList [(0, token 'b'), (1, token 'a')])
   describe "diffB, the Brzozowski derivative" $ do
     it "a?b by b matches the empty word, not a" $ do
       let aOptB = liftBnf0 (optK (token 'a') <> token 'b' :: RegEx Char String)

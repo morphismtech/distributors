@@ -711,7 +711,7 @@ But they also support `BackusNaurForm` `rule`s and `ruleRec`s.
 \q{∞-loop}
 {∞-loop} = \q{∞-loop}
 -}
-newtype Sarati = Sarati {runSarati :: Bnf (RegEx Char String)}
+newtype Sarati = Sarati {runSarati :: Bnf String (RegEx Char String)}
   deriving newtype
     ( Eq, Ord
     , Semigroup, Monoid, DisjunctiveMonoid, KleeneStarAlgebra

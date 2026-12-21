@@ -112,7 +112,7 @@ module Control.Lens.Grammar.Json
   , jsonErrorEncode
   , ViaJson (..)
     -- * Grammar
-  , JsonVal (..), jsonTyped
+  , JsonVal (..)
   , JsonObj (..), (!=)
   , JsonTup (..)
   , JsonStr (..), jsonEnum
@@ -154,7 +154,7 @@ import Data.Aeson.Types
   (DotNetTime (..), JSONPathElement (..), Object, Value (..))
 import Data.Aeson.Types qualified as Aeson (Parser, parserThrowError)
 import Data.Bits (testBit, unsafeShiftL, (.|.))
-import Data.Char (isAlpha, isAlphaNum, isDigit, isUpper)
+import Data.Char (isAlpha, isAlphaNum, isDigit)
 import Data.ByteString.Builder qualified as Builder
 import Data.ByteString.Lazy qualified as LByteString
 import Data.Coerce
@@ -165,7 +165,6 @@ import Data.DList.DNonEmpty qualified as DNonEmpty
 import Data.Fix (Fix (..), Mu, Nu, foldMu, foldNu, unfoldMu, unfoldNu)
 import Data.Fixed (Fixed, HasResolution (..), Nano)
 import Data.Foldable (toList)
-import Data.Function (fix)
 import Data.Functor.Compose (Compose (..))
 import Data.Functor.Product qualified as Functor
 import Data.Functor.Sum qualified as Functor
@@ -532,57 +531,38 @@ class
       >? jsonObject (jsonDict jsonKeyText jsonValue)
     ]
 
-{- | A `rule` for a Haskell type, like a type definition,
-named by its `Typeable` type, so that each type's rule is its own.
+-- | The type of a grammar, by `Typeable`, which names its `jsonTyped` rule.
+jsonTypeRep :: forall a p. Typeable a => p a a -> SomeTypeRep
+jsonTypeRep _ = SomeTypeRep (typeRep @a)
 
-Rule names follow a convention: a module-qualified word, like @M.N.x@,
-names a definition by its qualified name, and displays it unqualified,
-as @x@, in error messages & TypeScript, whenever that's unambiguous.
-So a type's rule is named by its fully qualified type, such as
-@Data.Map.Internal.Map Data.Text.Internal.Text GHC.Types.Int@,
-displayed as @Map Text Int@.
--}
-jsonTyped
-  :: forall a p. (Typeable a, JsonStr p) => p a a -> p a a
-jsonTyped = rule (qualifiedName (SomeTypeRep (typeRep @a)))
-{-# INLINE jsonTyped #-}
+-- | A type, like @Map Text Int@, as errors & TypeScript name it.
+unqualifiedName :: SomeTypeRep -> String
+unqualifiedName = typeName tyConName
 
--- | A type, `show`n with its type constructors qualified by their modules.
+-- | A type, like `unqualifiedName`, of type constructors qualified by modules.
 qualifiedName :: SomeTypeRep -> String
-qualifiedName (SomeTypeRep rep) = case (bracketed tyCon, args) of
-  (Just "List", [arg]) -> "[" <> qualifiedName arg <> "]"
-  (Just "Unit", []) -> "()"
-  (Just _, _ : _ : _) ->
-    "(" <> intercalate "," (map qualifiedName args) <> ")"
-  _ -> unwords (qualified : map typeArgument args)
+qualifiedName = typeName (\con -> tyConModule con <> "." <> tyConName con)
+
+-- | A type, by the names of its type constructors.
+typeName :: (TyCon -> String) -> SomeTypeRep -> String
+typeName conName = name
   where
-    (tyCon, args) = splitApps rep
-    qualified = tyConModule tyCon <> "." <> tyConName tyCon
+    name (SomeTypeRep rep) = case (bracketed tyCon, args) of
+      (Just "List", [arg]) -> "[" <> name arg <> "]"
+      (Just "Unit", []) -> "()"
+      (Just _, _ : _ : _) -> "(" <> intercalate "," (map name args) <> ")"
+      _ -> unwords (conName tyCon : map typeArgument args)
+      where
+        (tyCon, args) = splitApps rep
     typeArgument arg@(SomeTypeRep argRep) = case splitApps argRep of
-      (argCon, _ : _) | isNothing (bracketed argCon) ->
-        "(" <> qualifiedName arg <> ")"
-      _ -> qualifiedName arg
+      (argCon, _ : _) | isNothing (bracketed argCon) -> "(" <> name arg <> ")"
+      _ -> name arg
     -- The constructors of lists & tuples, which bracket their arguments.
     bracketed con = case (tyConModule con, tyConName con) of
       ("GHC.Types", "List") -> Just "List"
-      ("GHC.Tuple", name) | name == "Unit" || "Tuple" `isPrefixOf` name ->
-        Just name
+      ("GHC.Tuple", con') | con' == "Unit" || "Tuple" `isPrefixOf` con' ->
+        Just con'
       _ -> Nothing
-
-{- | A rule name's display, with its module-qualified words unqualified,
-by the naming convention of `jsonTyped`.
--}
-unqualified :: String -> String
-unqualified = \case
-  [] -> []
-  s@(c : rest)
-    | isUpper c, (_ : _, '.' : after@(_ : _)) <- span identifier s ->
-        unqualified after
-    | identifier c -> let (word, others) = span identifier s in
-        word <> unqualified others
-    | otherwise -> c : unqualified rest
-  where
-    identifier c = isAlphaNum c || c == '_' || c == '\''
 
 {- |
 @fromString s = only s ?< jsonString@
@@ -592,8 +572,13 @@ unqualified = \case
 class
   ( Cochoice p
   , forall x y. (x ~ (), y ~ ()) => IsString (p x y)
-  , forall x y. BackusNaurForm (p x y)
   ) => JsonStr p where
+  {- | A rule for a Haskell type, like a type definition, which names
+  the type in error messages & TypeScript, & which a recursive type needs
+  for `jsonType` to be finite. Its name is its `Typeable` type,
+  so that each type's rule is its own.
+  -}
+  jsonTyped :: Typeable a => p a a -> p a a
   jsonText :: p Text Text
   jsonString :: p String String
   jsonString = iso Text.pack Text.unpack >~ jsonText
@@ -688,8 +673,9 @@ Its path is relative to that `Value`, root first.
 It expected one of the alternatives, none meaning just "unexpected".
 Parsing found a `Value`, or decoding found text which isn't JSON,
 by @aeson@'s message; printing doesn't show the Haskell value it found.
-It failed within `rule`s, outermost first, branching where alternatives
-failed alike; a `rule` it failed for as a whole is its expectation instead.
+It failed within the rules of `jsonTyped` types, outermost first, branching
+where alternatives failed alike; a rule it failed for as a whole is
+its expectation instead.
 -}
 data JsonError = JsonError
   { jsonErrorPath :: [JSONPathElement]
@@ -768,14 +754,16 @@ onSuccess f = \case
   Right a -> Right $! f a
 {-# INLINE onSuccess #-}
 
-{- | A `rule` labels its failures as a whole,
+{- | A `jsonTyped` rule labels its failures as a whole by its type,
 like @(\<?\>)@ for parser combinators, and encloses its other failures.
 -}
-jsonRelabel :: String -> JsonError -> JsonError
-jsonRelabel name err
+jsonRelabel :: SomeTypeRep -> JsonError -> JsonError
+jsonRelabel ty err
   | null (jsonErrorPath err)
   , jsonErrorSort err /= JsonMissing = err {jsonErrorExpected = [name]}
   | otherwise = err {jsonErrorRules = [Node name (jsonErrorRules err)]}
+  where
+    name = unqualifiedName ty
 
 {- | Combine the failures of alternatives: the deepest failure wins,
 failures on the same value merge their expectations & rules,
@@ -937,11 +925,6 @@ instance DisjunctiveMonoid (JsonParsor a b) where
           in
             JsonParsor (Just dispatch) (dispatching dispatch) Nothing
     _ -> JsonParsor Nothing (orElse (runJsonParsor p) (runJsonParsor q)) Nothing
-instance BackusNaurForm (JsonParsor a b) where
-  rule name p = (mapParsing (onFailure (jsonRelabel (unqualified name)) .) p)
-    {jsonParsorText = jsonParsorText p}
-  ruleRec name f = fix (rule name . f)
-  {-# INLINE rule #-}
 instance (x ~ (), y ~ ()) => IsString (JsonParsor x y) where
   fromString s = JsonParsor
     (Just (Dispatch Nothing (Map.singleton literal parse))) parse Nothing
@@ -951,6 +934,9 @@ instance (x ~ (), y ~ ()) => IsString (JsonParsor x y) where
         String t | t == literal -> Right ()
         v -> Left (JsonError [] [show s] (Just (Right v)) JsonIlliteral [])
 instance JsonStr JsonParsor where
+  jsonTyped p = (mapParsing (onFailure (jsonRelabel (jsonTypeRep p)) .) p)
+    {jsonParsorText = jsonParsorText p}
+  {-# INLINE jsonTyped #-}
   jsonText = (primitiveParsor "string" $ \case
     String t -> Just t
     _ -> Nothing) {jsonParsorText = Just id}
@@ -1487,13 +1473,6 @@ instance DisjunctiveMonoid (JsonDecodor a b) where
       else runJsonDecodor q tk ok $ \e2 ->
         err (if isSyntaxError e2 then e2 else jsonOrElse e1 e2)
   {-# INLINE (>|<) #-}
-instance BackusNaurForm (JsonDecodor a b) where
-  rule name p = JsonDecodor
-    (\tk ok err -> runJsonDecodor p tk ok $ \e ->
-      err (if isSyntaxError e then e else jsonRelabel (unqualified name) e))
-    (decodorText p)
-  ruleRec name f = fix (rule name . f)
-  {-# INLINE rule #-}
 instance (x ~ (), y ~ ()) => IsString (JsonDecodor x y) where
   fromString s = decodor $ \tk ok err -> case tk of
     Tokens.TkText t k | t == literal -> ok () k
@@ -1506,6 +1485,11 @@ instance (x ~ (), y ~ ()) => IsString (JsonDecodor x y) where
       literal = Text.pack s
   {-# INLINE fromString #-}
 instance JsonStr JsonDecodor where
+  jsonTyped p = JsonDecodor
+    (\tk ok err -> runJsonDecodor p tk ok $ \e ->
+      err (if isSyntaxError e then e else jsonRelabel (jsonTypeRep p) e))
+    (decodorText p)
+  {-# INLINE jsonTyped #-}
   jsonText = JsonDecodor
     (\tk ok err -> case tk of
       Tokens.TkText t k -> ok t k
@@ -1923,11 +1907,9 @@ instance (AesonStr key, x ~ (), y ~ ()) => IsString (KeyPrintor key x y) where
   fromString s = KeyPrintor (const literal)
     where
       literal = aesonLiteral (Text.pack s)
--- | A key's `rule` names nothing to print.
-instance BackusNaurForm (KeyPrintor key a b) where
-  rule _ = id
-  ruleRec _ = fix
 instance AesonStr key => JsonStr (KeyPrintor key) where
+  -- | Printing a key can't fail, so its type names nothing.
+  jsonTyped = id
   jsonText = KeyPrintor aesonText
   jsonString = KeyPrintor aesonString
   jsonEncodedText encoding = withPrism encoding $ \encode _ ->
@@ -2195,13 +2177,13 @@ instance AesonVal Encoding where
 
 {- | t'JsonPrintor' `printorCheck`s a value to print it or locate a failure.
 A `printorTotal` printor prints every value, so it `printorRender`s it
-without checking. Totality is determined through `rule`s, assuming those
-being determined are total. It's always taken lazily, as
+without checking. Totality is determined through `jsonTyped` rules, assuming
+those being determined are total. It's always taken lazily, as
 @\\rules -> printorTotal p rules@, so that building a recursive printor
 doesn't force itself.
 -}
 data JsonPrintor val a b = JsonPrintor
-  { printorTotal :: !(Set String -> Bool)
+  { printorTotal :: !(Set SomeTypeRep -> Bool)
   , printorRender :: !(a -> val)
   , printorCheck :: !(a -> Either JsonError val)
   }
@@ -2228,7 +2210,7 @@ trying check =
 counted to locate a failure of a later element.
 -}
 data TupPrintor val a b = TupPrintor
-  { tupPrintorTotal :: !(Set String -> Bool)
+  { tupPrintorTotal :: !(Set SomeTypeRep -> Bool)
   , tupPrintorRender :: !(a -> AesonElems val -> AesonElems val)
   , tupPrintorCheck :: !(a -> Elements val)
   }
@@ -2261,7 +2243,7 @@ unless it writes the rest of the properties, whose keys are checked.
 data ObjPrintor val a b = ObjPrintor
   { objPrintorShapes :: [[Key]]
   , objPrintorRest :: !Bool
-  , objPrintorTotal :: !(Set String -> Bool)
+  , objPrintorTotal :: !(Set SomeTypeRep -> Bool)
   , objPrintorRender :: !(a -> AesonProps val -> AesonProps val)
   , objPrintorCheck :: !(a -> Either JsonError [(Key, val)])
   }
@@ -2316,24 +2298,21 @@ instance AesonVal val => DisjunctiveMonoid (JsonPrintor val a b) where
     (\a -> case printorCheck p a of
       Left err1 -> onFailure (jsonOrElse err1) (printorCheck q a)
       success -> success)
-{- | A `rule` labels its failures with its display name.
-Its totality assumes the rules being determined are total,
-by induction on the values printed.
--}
-instance BackusNaurForm (JsonPrintor val a b) where
-  rule name p = p
-    { printorTotal = \rules ->
-        Set.member name rules || printorTotal p (Set.insert name rules)
-    , printorCheck = onFailure (jsonRelabel (unqualified name)) . printorCheck p
-    }
-  ruleRec name f = fix (rule name . f)
-  {-# INLINE rule #-}
-
 instance (AesonStr val, x ~ (), y ~ ()) => IsString (JsonPrintor val x y) where
   fromString s = printing (const literal)
     where
       literal = aesonLiteral (Text.pack s)
 instance AesonStr val => JsonStr (JsonPrintor val) where
+  {- | A rule labels its failures with its type.
+  Its totality assumes the rules being determined are total,
+  by induction on the values printed.
+  -}
+  jsonTyped p = p
+    { printorTotal = \rules -> let ty = jsonTypeRep p in
+        Set.member ty rules || printorTotal p (Set.insert ty rules)
+    , printorCheck = onFailure (jsonRelabel (jsonTypeRep p)) . printorCheck p
+    }
+  {-# INLINE jsonTyped #-}
   jsonText = printing aesonText
   {-# INLINE jsonText #-}
   jsonString = printing aesonString
@@ -2710,12 +2689,12 @@ printProperty key p a =
 -- Types of JSON --
 
 {- | The type of JSON values, which a grammar describes,
-of rules by their names, in a t'Bnf', as `jsonType` describes them.
+of rules by their Haskell types, in a t'Bnf', as `jsonType` describes them.
 It's the union of its alternatives, so that `falseP` is the type of
 no values.
 -}
 data JsonType
-  = JsonRule String -- ^ the type of a rule, by its name
+  = JsonRule SomeTypeRep -- ^ the type of a rule, by its Haskell type
   | JsonNull -- ^ @null@
   | JsonBoolean -- ^ @true@ or @false@
   | JsonNumber -- ^ numbers
@@ -2725,7 +2704,7 @@ data JsonType
   | JsonArray JsonElements -- ^ arrays of elements
   | JsonObject [JsonProperty] -- ^ objects of properties
   | JsonUnion [JsonType] -- ^ values of any of some types
-  deriving stock (Eq, Ord, Show, Read)
+  deriving stock (Eq, Ord, Show)
 
 -- | The `JsonElements` of a `JsonArray` are the `KleeneStarAlgebra` generated by `JsonType`.
 data JsonElements
@@ -2735,7 +2714,7 @@ data JsonElements
   | JsonElementsOpt JsonElements -- ^ elements, or none
   | JsonElementsTup [JsonElements] -- ^ elements, in sequence
   | JsonElementsAlt [JsonElements] -- ^ elements, any of some alternatives
-  deriving stock (Eq, Ord, Show, Read)
+  deriving stock (Eq, Ord, Show)
 
 -- | A property of a `JsonObject`.
 data JsonProperty
@@ -2743,7 +2722,7 @@ data JsonProperty
   -- ^ a property, by its key, which is optional or not
   | JsonDict JsonType JsonType
   -- ^ the rest of the properties, by the types of their keys & values
-  deriving stock (Eq, Ord, Show, Read)
+  deriving stock (Eq, Ord, Show)
 
 instance DisjunctiveMonoid JsonType where
   falseP = JsonUnion []
@@ -2816,15 +2795,15 @@ instance KleeneStarAlgebra JsonElements where
     els@(JsonElementsOpt _) -> els
     els -> JsonElementsOpt els
 
-{- | The type of the JSON of a type, by its rules, which are named
-by their qualified names.
+{- | The type of the JSON of a type, by its `jsonTyped` rules, which are named
+by their Haskell types.
 
 >>> jsonType (type Bool)
 Bnf {startBnf = JsonBoolean, rulesBnf = fromList []}
 >>> jsonType (Maybe Ordering)
-Bnf {startBnf = JsonUnion [JsonNull,JsonRule "GHC.Types.Ordering"], rulesBnf = fromList [("GHC.Types.Ordering",JsonUnion [JsonLiteral "LT",JsonLiteral "EQ",JsonLiteral "GT"])]}
+Bnf {startBnf = JsonUnion [JsonNull,JsonRule Ordering], rulesBnf = fromList [(Ordering,JsonUnion [JsonLiteral "LT",JsonLiteral "EQ",JsonLiteral "GT"])]}
 -}
-jsonType :: forall (a :: Type) -> Json a => Bnf JsonType
+jsonType :: forall (a :: Type) -> Json a => Bnf SomeTypeRep JsonType
 jsonType a = Bnf start rules
   where
     JsonTypor typed = json @a @JsonTypor
@@ -2839,9 +2818,9 @@ which `jsonTsPut` puts.
 -}
 jsonTsDeclarations :: forall (as :: [Type]) -> All Json as => [TsDeclaration]
 jsonTsDeclarations as = tsDeclarations $ hcollapse
-  (hcpure (Proxy @Json) root :: NP (K (Bnf JsonType)) as)
+  (hcpure (Proxy @Json) root :: NP (K (Bnf SomeTypeRep JsonType)) as)
   where
-    root :: forall a. Json a => K (Bnf JsonType) a
+    root :: forall a. Json a => K (Bnf SomeTypeRep JsonType) a
     root = K (jsonType (type a))
 
 {- | Put the TypeScript declarations of the JSON of types to a handle,
@@ -2879,27 +2858,8 @@ newtype TupTypor a b = TupTypor
 newtype ObjTypor a b = ObjTypor
   {runObjTypor :: Ap Typing (Ap [] [JsonProperty])}
 
-type Typing = ReaderT (Map String Bool) (State (Map String JsonType))
-
-{- | Type a rule once, so that every other occurrence of it, recursive or
-not, is a `JsonRule`. Its type is reserved, as `falseP`, while it's typed.
-An unguarded occurrence is its least fixpoint instead, unrolled once,
-so that a rule of a rule is the rule, & a rule recurring unguarded
-contributes `falseP`, since JSON values are finite.
--}
-typeRule :: String -> JsonTypor a b -> JsonTypor c d
-typeRule key (JsonTypor body) = JsonTypor $ do
-  unguarded <- ask
-  typed <- lift get
-  case (Map.lookup key unguarded, Map.member key typed) of
-    (Just True, _) -> pure falseP
-    (Just False, _) -> local (Map.insert key True) body
-    (Nothing, True) -> pure (JsonRule key)
-    (Nothing, False) -> do
-      lift (modify (Map.insert key falseP))
-      ruleType <- local (Map.insert key False) body
-      lift (modify (Map.insert key ruleType))
-      pure (JsonRule key)
+type Typing =
+  ReaderT (Map SomeTypeRep Bool) (State (Map SomeTypeRep JsonType))
 
 guarded :: Typing a -> Typing a
 guarded = local (const Map.empty)
@@ -2926,12 +2886,28 @@ instance CocartesianChoice JsonTypor where
 instance DisjunctiveMonoid (JsonTypor a b) where
   falseP = typing falseP
   JsonTypor t0 >|< JsonTypor t1 = JsonTypor (liftA2 (>|<) t0 t1)
-instance BackusNaurForm (JsonTypor a b) where
-  rule = typeRule
-  ruleRec name f = rule name (f (typeRule name falseP))
 instance (x ~ (), y ~ ()) => IsString (JsonTypor x y) where
   fromString = typing . JsonLiteral . Text.pack
 instance JsonStr JsonTypor where
+  {- | Type a rule once, so that every other occurrence of it, recursive or
+  not, is a `JsonRule`. Its type is reserved, as `falseP`, while it's typed.
+  An unguarded occurrence is its least fixpoint instead, unrolled once,
+  so that a rule of a rule is the rule, & a rule recurring unguarded
+  contributes `falseP`, since JSON values are finite.
+  -}
+  jsonTyped p@(JsonTypor body) = JsonTypor $ do
+    let ty = jsonTypeRep p
+    unguarded <- ask
+    typed <- lift get
+    case (Map.lookup ty unguarded, Map.member ty typed) of
+      (Just True, _) -> pure falseP
+      (Just False, _) -> local (Map.insert ty True) body
+      (Nothing, True) -> pure (JsonRule ty)
+      (Nothing, False) -> do
+        lift (modify (Map.insert ty falseP))
+        ruleType <- local (Map.insert ty False) body
+        lift (modify (Map.insert ty ruleType))
+        pure (JsonRule ty)
   jsonText = typing JsonString
   jsonEnumWith _ table =
     typing (jsonUnion [JsonLiteral literal | (literal, _) <- table])
@@ -3044,7 +3020,7 @@ tupleShapes = \case
 unqualified names, or else their qualified names, or else their numbered
 qualified names, as TypeScript identifiers, in order of their names.
 -}
-tsDeclarations :: [Bnf JsonType] -> [TsDeclaration]
+tsDeclarations :: [Bnf SomeTypeRep JsonType] -> [TsDeclaration]
 tsDeclarations bnfs =
   [ TypeAliasDeclaration [ExportKeyword] identifier [] (tsType rules names ruleType)
   | (identifier, ruleType) <- sortOn fst
@@ -3052,16 +3028,17 @@ tsDeclarations bnfs =
   ]
   where
     rules = Map.unions (map rulesBnf bnfs)
-    names = foldl' name Map.empty (Map.keys rules)
+    -- `SomeTypeRep`s are ordered by their fingerprints, which vary by build.
+    names = foldl' name Map.empty (sortOn qualifiedName (Map.keys rules))
     name named key = Map.insert key fresh named
       where
         taken = Map.elems named
         fresh = fromMaybe qualified $ find
           (\candidate -> candidate `notElem` taken
             && candidate `notElem` tsReserved)
-          ( tsIdentifier (unqualified key) : qualified
+          ( tsIdentifier (unqualifiedName key) : qualified
           : [qualified <> "_" <> Text.pack (show n) | n <- [2 :: Int ..]] )
-        qualified = tsIdentifier key
+        qualified = tsIdentifier (qualifiedName key)
 
 -- | Names of types which TypeScript reserves.
 tsReserved :: [Text]
@@ -3070,7 +3047,7 @@ tsReserved =
   , "object", "string", "symbol", "true", "undefined", "unknown", "void"
   ]
 
--- | A TypeScript identifier for a rule name, like @Box_List_Int@.
+-- | A TypeScript identifier for a type's name, like @Box_List_Int@.
 tsIdentifier :: String -> Text
 tsIdentifier name = case Text.uncons ident of
   Nothing -> "T"
@@ -3085,7 +3062,8 @@ tsIdentifier name = case Text.uncons ident of
 {- | The TypeScript type of a JSON type, by its rules & their names,
 parenthesized as TypeScript parses it.
 -}
-tsType :: Map String JsonType -> Map String Text -> JsonType -> TsType
+tsType
+  :: Map SomeTypeRep JsonType -> Map SomeTypeRep Text -> JsonType -> TsType
 tsType rules names = typeNode
   where
     typeNode = \case
@@ -3191,7 +3169,7 @@ operand = \case
   node -> node
 
 -- | The alternatives of a type, resolving its rules & widening subtypes.
-typeAlternatives :: Map String JsonType -> JsonType -> [JsonType]
+typeAlternatives :: Map SomeTypeRep JsonType -> JsonType -> [JsonType]
 typeAlternatives rules = go []
   where
     go seen = \case
@@ -3983,7 +3961,7 @@ instance
 
 {- | The `GHC.Generic` `Json` grammar by @aeson@'s `Aeson.Options`,
 compatible with @aeson@'s generic instances by the same options,
-defined as a `rule` named by its `Typeable` type, so that each
+defined as a `jsonTyped` rule, so that each
 instantiation of a parametric type is its own (possibly recursive)
 definition.
 
