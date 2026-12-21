@@ -10,6 +10,7 @@ module Properties.Json
   , aesonCompat
   , aesonEncodeCompat
   , jsonErrorSpec
+  , jsonDecodeSpec
   , jsonObjectSpec
   , jsonOptionsSpec
   , jsonTupleSpec
@@ -30,18 +31,21 @@ import Control.Lens.Grammar.Json
 import Data.Kind (Type)
 import Data.SOP (All)
 import Control.Lens.Grammar.TypeScript
-import Data.Foldable (toList)
+import Data.Foldable (for_, toList)
 import Data.Sequence qualified as Seq
 import Data.Aeson
   ( FromJSON (..), Options (..), SumEncoding (..), ToJSON (..), ToJSONKey
-  , Value (String), camelTo2, decode, defaultOptions, encode, genericToJSON
-  , object, (.=)
+  , Value (Array, Object, String), camelTo2, decode, defaultOptions
+  , eitherDecode, encode, genericParseJSON, genericToJSON, object, (.=)
   )
 import Data.Aeson.Encoding (encodingToLazyByteString)
 import Data.Aeson.Key (Key)
 import Data.Aeson.KeyMap (KeyMap)
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Aeson.Types
   ( DotNetTime (..), GToJSON', Zero, formatError, parseEither )
+import Data.ByteString.Lazy (ByteString)
+import Data.ByteString.Lazy.Char8 qualified as ByteString
 import Data.Char (toLower)
 import Data.DList (DList)
 import Data.DList qualified as DList
@@ -105,6 +109,7 @@ import GHC.Exts qualified as Exts
 import GHC.Generics (Generic, Generically (..), Rep)
 import Network.URI (URI, parseURI)
 import Numeric.Natural (Natural)
+import System.Timeout (timeout)
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Witherable qualified
@@ -831,9 +836,7 @@ jsonErrorSpec = describe "jsonParse errors" $ do
     sameError @(Int, Text)
       (toJSON [toJSON (1 :: Int), String "a", toJSON (2 :: Int)])
     sameError @Ambiguous (object ["x" .= ("s" :: Text)])
-  it "decodes duplicate object keys like aeson and rejects huge exponents" $ do
-    (toJSON <$> jsonDecode @Point "{\"px\":1,\"py\":2,\"px\":3}")
-      `shouldBe` Right (toJSON (Point 3 2))
+  it "rejects huge exponents" $
     (jsonParse @Integer <$> decode "1e1000000")
       `shouldBe` Just (jsonDecode @Integer "1e1000000")
   it "filters what's parsed" $ do
@@ -890,9 +893,169 @@ jsonErrorSpec = describe "jsonParse errors" $ do
     parseError @(Int, Text) (toJSON [toJSON (1 :: Int), toJSON (2 :: Int)])
       `shouldBe` "Error in $[1]: expected string, but found 2"
 
+{- | `jsonDecode` streams text, without its `Value`, but it must agree
+with `jsonParse` on what @aeson@ decodes, results & errors alike.
+Compare results by `show`, since @NaN@ isn't equal to itself.
+-}
+decodesAsParsed :: forall a. (Json a, Show a) => ByteString -> Property
+decodesAsParsed text = within 5000000 $
+  (show <$> jsonDecode @a text) === (show <$> reference)
+  where
+    reference = case eitherDecode text of
+      Left err -> Left (JsonError [] [] (Just (Left err)) JsonMismatch [])
+      Right value -> jsonParse @a value
+
+{- | Text like a `Value`'s: its keys are in any order, and, for some of it,
+keys repeat, parts are missing, added or replaced, or the text is damaged.
+-}
+textLike :: Value -> Gen ByteString
+textLike value = do
+  rate <- elements [0, 2, 20]
+  text <- like rate value
+  frequency [(4, pure text), (1, damaged text)]
+  where
+    like rate v = rarely rate part $ case v of
+      Array vs -> do
+        items <- traverse (like rate) (toList vs)
+        enclosed "[" "]" <$> rarely rate (edited items part) (pure items)
+      Object kvs -> do
+        let pair k v' = ((encode k <> ":") <>) <$> v'
+        pairs <- traverse (\(k, v') -> pair k (like rate v')) (KeyMap.toList kvs)
+        key <- elements (["tag", "contents", "Left", "x"] <> KeyMap.keys kvs)
+        enclosed "{" "}" <$>
+          (shuffle =<< rarely rate (edited pairs (pair key part)) (pure pairs))
+      _ -> pure (encode v)
+    rarely rate other usual = frequency [(rate, other), (100 - rate, usual)]
+    enclosed open close parts = open <> ByteString.intercalate "," parts <> close
+    edited parts added = oneof
+      [pure (drop 1 parts), (: parts) <$> added, (\p -> parts <> [p]) <$> added]
+    part = elements
+      [ "null", "true", "1", "1.5", "300", "-1", "\"\"", "\"x\"", "\"Left\""
+      , "[]", "[1,\"x\"]", "{}", "{\"k\":1}", "{\"Left\":1}"
+      ]
+    damaged text = do
+      (start, end) <- (`ByteString.splitAt` text)
+        <$> choose (0, ByteString.length text)
+      char <- ByteString.singleton <$> elements "{}[],:\"1x \\"
+      elements
+        [ start, start <> ByteString.drop 1 end, start <> char <> end
+        , start <> char <> ByteString.drop 1 end, text <> char
+        ]
+
+-- | Fail what doesn't end within seconds, but should within milliseconds.
+promptly :: Expectation -> Expectation
+promptly expectation = timeout 5000000 expectation >>=
+  maybe (expectationFailure "didn't end within 5 seconds") pure
+
+-- | Constructors which are both recursive, by @aeson@'s generic options.
+data Step (o :: Type)
+  = Negate {negated :: Step o}
+  | Increment {incremented :: Step o}
+  | Constant Int
+  deriving stock (Eq, Show, Generic)
+instance (Typeable o, Optioned o) => Json (Step o) where
+  json = jsonGeneric (options @o)
+instance Optioned o => ToJSON (Step o) where
+  toJSON = genericToJSON (options @o)
+
+-- | Steps, nested to a depth.
+steps :: Int -> Step o
+steps n = foldr id (Constant 1) (take n (cycle [Negate, Increment]))
+
+-- | Constructors which @aeson@ prints alike.
+data Shade = Dark | DARK | Light
+  deriving stock (Eq, Show, Generic)
+instance Json Shade where json = jsonGeneric shadeOptions
+instance ToJSON Shade where toJSON = genericToJSON shadeOptions
+instance FromJSON Shade where parseJSON = genericParseJSON shadeOptions
+shadeOptions :: Options
+shadeOptions = defaultOptions {constructorTagModifier = map toLower}
+
+jsonDecodeSpec :: Spec
+jsonDecodeSpec = describe "jsonDecode" $ do
+  describe "decodes any text as jsonParse parses its value" $ do
+    like [Limit 10, Limit 3]
+    like [Extra (1, [("a", True), ("b", False)])]
+    like [Counted 1]
+    like [Cat "tom", Dog 3]
+    like [Tally (2, [(True, 2)])]
+    like [Votes (2, [(False, 1)])]
+    like [Scores ("x", [(1, True), (2, False)])]
+    like [Closed 1]
+    like [Rest (1, ["a", "b"])]
+    like [Leading (["a", "b"], 1)]
+    like [Trailing (1, Just "a"), Trailing (1, Nothing)]
+    like [Before (Just "a", 1), Before (Nothing, 1)]
+    like [Rests ([1, 2], ["a"])]
+    like [RestOptional (["a"], Just 1), RestOptional ([], Nothing)]
+    like [Alternative (Left 1), Alternative (Right "a")]
+    like [AlternativeRests (Left [1, 2]), AlternativeRests (Right ["a"])]
+    like [Middle (1, ["a", "b"], True)]
+    like [AtLeastOne [1, 2]]
+    like [Coord (1, 0), Coord (1, 2)]
+    like [Defaulted (1, 0), Defaulted (1, 2)]
+    like [Dark, Light]
+    like (map (steps @Defaults) [0 .. 4])
+    like (map (steps @Untagged) [0 .. 4])
+    like (map (steps @SingleField) [0 .. 4])
+    like (map (steps @TwoElements) [0 .. 4])
+  it "decodes the first of repeated keys, like aeson" $ do
+    likeAeson @Point "{\"px\":1,\"py\":2,\"px\":3}" (Point 1 2)
+    likeAeson @(Map Text Int) "{\"a\":1,\"a\":2}" (Map.fromList [("a", 1)])
+    likeAeson @(Map Double Bool) "{\"NaN\":true,\"NaN\":false}"
+      (Map.fromList [(0/0, True)])
+    likeAeson @(Either Int Text) "{\"Left\":1,\"Left\":2}" (Left 1)
+    likeAeson @Shape
+      "{\"tag\":\"Circle\",\"tag\":\"Square\",\"contents\":1}" (Circle 1)
+  it "decodes the first of constructors printed alike, like aeson" $ do
+    decode "\"dark\"" `shouldBe` Just Dark
+    jsonParse (String "dark") `shouldBe` Right Dark
+    jsonDecode "\"dark\"" `shouldBe` Right Dark
+  it "fails by what's wrong, wherever the tag is" $ do
+    let
+      err = either errorText show . jsonDecode @(Step Defaults)
+      missing = "Error in $: expected key \"negated\", \
+        \but found {\"tag\":\"Negate\"}"
+    err "{\"tag\":\"Negate\"}" `shouldBe` missing
+    err "{\"tag\":\"Negate\",\"negated\":{\"tag\":\"Constant\"}}"
+      `shouldBe` "Error in $.negated: expected key \"contents\", \
+        \but found {\"tag\":\"Constant\"}"
+    err "{\"negated\":{\"tag\":\"Constant\"},\"tag\":\"Negate\"}"
+      `shouldBe` "Error in $.negated: expected key \"contents\", \
+        \but found {\"tag\":\"Constant\"}"
+  it "fails by the syntax of text which isn't JSON, wherever it is" $ do
+    for_ ["[\"x\", }", "[1, \"x\"", "[1, \"x\"] ]", "[1, \"x\", 2, tru]"] $
+      \text -> either jsonErrorFound (const Nothing)
+        (jsonDecode @(Int, Int) text) `shouldBe`
+          either (Just . Left) (const Nothing) (eitherDecode @Value text)
+  it "decodes nested sums in time linear in their depth" $ do
+    decodesDeep @Defaults 20000
+    decodesDeep @Untagged 20000
+    decodesDeep @SingleField 20000
+    decodesDeep @TwoElements 20000
+  it "parses recursive sums without tags" $ promptly $
+    jsonParse (toJSON (steps @Untagged 3)) `shouldBe` Right (steps @Untagged 3)
+  where
+    like :: forall a. (Json a, Show a, Typeable a) => [a] -> Spec
+    like as = prop (show (typeRep (Proxy @a))) $
+      forAll (textLike =<< elements (map jsonPrint as)) (decodesAsParsed @a)
+    likeAeson
+      :: forall a. (Json a, FromJSON a, Show a)
+      => ByteString -> a -> Expectation
+    likeAeson text a = do
+      show (eitherDecode @a text) `shouldBe` show (Right @String a)
+      show (jsonDecode @a text) `shouldBe` show (Right @JsonError a)
+    -- the keys of a `Value` are sorted, so some come before the tag
+    decodesDeep
+      :: forall (o :: Type). (Typeable o, Optioned o) => Int -> Expectation
+    decodesDeep n = promptly $
+      (jsonDecode (encode (toJSON (steps @o n))) == Right (steps @o n))
+        `shouldBe` True
+
 {- | Validate a `Json` instance against @aeson@'s instances:
 printing agrees with `toJSON`, and parsing @aeson@'s encoding
 agrees with `parseJSON`, comparing results by their encodings.
+Decoding text like its encoding `decodesAsParsed`.
 -}
 aesonCompat
   :: forall a. (Json a, ToJSON a, FromJSON a, Show a, Typeable a)
@@ -905,6 +1068,7 @@ aesonCompat gen = it (show (typeRep (Proxy @a))) $
         === parsed (parseEither (parseJSON @a) value)
       .&&. parsed (jsonDecode @a (encode value))
         === parsed (parseEither (parseJSON @a) value)
+      .&&. forAll (textLike value) (decodesAsParsed @a)
   where
     parsed :: Either e a -> Maybe Value
     parsed = either (const Nothing) (Just . toJSON)
@@ -917,7 +1081,8 @@ aesonEncodeCompat
   :: forall a. (Json a, ToJSON a, Show a, Typeable a)
   => Gen a -> Spec
 aesonEncodeCompat gen = it (show (typeRep (Proxy @a))) $
-  forAll gen encodeCompat
+  forAll gen $ \a -> encodeCompat a
+    .&&. forAll (textLike (toJSON a)) (decodesAsParsed @a)
 
 encodeCompat :: forall a. (Json a, ToJSON a) => a -> Property
 encodeCompat a =
@@ -1241,6 +1406,8 @@ agreesByOptions title = describe title $ do
       === Just (genericToJSON (options @o) a)
   prop "parses what aeson prints" $ \(a :: a) ->
     jsonParse (genericToJSON (options @o) a) === Right (By @o a)
+  prop "decodes as it parses" $ \(a :: a) ->
+    forAll (textLike (genericToJSON (options @o) a)) (decodesAsParsed @(By o a))
 
 jsonOptionsSpec :: Spec
 jsonOptionsSpec = describe "jsonGeneric" $ do

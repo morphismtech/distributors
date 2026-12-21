@@ -10,6 +10,7 @@ main = hspec $ do
   jsonTypeSpec
   aesonSpec
   jsonErrorSpec
+  jsonDecodeSpec
   jsonObjectSpec
   jsonOptionsSpec
   jsonTupleSpec

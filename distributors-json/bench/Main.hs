@@ -89,6 +89,12 @@ data Deep = Deep {title :: Text, child :: Maybe Deep}
   deriving anyclass (NFData, Json, FromJSON)
 instance ToJSON Deep where toEncoding = genericToEncoding defaultOptions
 
+-- | A sum nested in itself, deeply.
+data Term = Negate Term | Add Term Term | Literal Int
+  deriving stock (Show, Generic)
+  deriving anyclass (NFData, Json, FromJSON)
+instance ToJSON Term where toEncoding = genericToEncoding defaultOptions
+
 -- | Twelve nested pairs, each its own type alias.
 type Twice12 = Twice (Twice (Twice (Twice (Twice (Twice (Twice (Twice
   (Twice (Twice (Twice (Twice Double)))))))))))
@@ -186,6 +192,14 @@ deeps = [chain (50 :: Int) i | i <- [1 .. 100 :: Int]]
     chain 0 _ = Deep "leaf" Nothing
     chain n i = Deep (Text.pack (show (n, i))) (Just (chain (n - 1) i))
 
+terms :: [Term]
+terms = [term (30 :: Int) i | i <- [1 .. 100]]
+  where
+    term 0 i = Literal i
+    term n i
+      | even n = Negate (term (n - 1) i)
+      | otherwise = Add (Literal n) (term (n - 1) i)
+
 eithers :: [Either Int Text]
 eithers =
   [if even i then Left i else Right (Text.pack (show i)) | i <- [1 .. 5000]]
@@ -252,6 +266,26 @@ dataset label a = env agreed $ \ ~(bytes, val) ->
         val = toJSON a
     disagree run = fail (label <> ": " <> run <> " disagrees with aeson")
 
+{- | Compare @aeson@ & `Json` on decoding a dataset's `Value` as text.
+Since a `Value`'s keys are sorted, @contents@ come before their @tag@.
+-}
+{-# INLINE datasetSorted #-}
+datasetSorted
+  :: (Json a, ToJSON a, FromJSON a, NFData a) => String -> a -> Benchmark
+datasetSorted label a = env agreed $ \bytes -> bgroup label
+  [ bgroup "decode"
+    [ bench "aeson decode" (nf (decodeAeson a) bytes)
+    , bench "Json jsonDecode" (nf (decodeJson a) bytes)
+    ]
+  ]
+  where
+    agreed
+      | fmap toJSON (decodeJson a bytes) /= Just (toJSON a) =
+          fail (label <> ": jsonDecode disagrees with aeson")
+      | otherwise = pure bytes
+      where
+        bytes = encode (toJSON a)
+
 {-# INLINE fromValueAeson #-}
 fromValueAeson :: FromJSON a => a -> Value -> Maybe a
 fromValueAeson _ = either (const Nothing) Just . parseEither parseJSON
@@ -292,6 +326,10 @@ main = defaultMain
   , dataset "wide" wides
   , dataset "variants" variants
   , dataset "deep" deeps
+  , dataset "terms" terms
+  , datasetSorted "sumsSorted" shapes
+  , datasetSorted "variantsSorted" variants
+  , datasetSorted "termsSorted" terms
   , dataset "eithers" eithers
   , dataset "longTexts" longTexts
   , dataset "hashMap" hashMap
