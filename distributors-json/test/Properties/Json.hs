@@ -75,7 +75,7 @@ import Data.Primitive.PrimArray (PrimArray)
 import Data.Primitive.SmallArray (SmallArray)
 import Data.Proxy (Proxy (..))
 import Data.Ratio (Ratio)
-import Data.Scientific (Scientific)
+import Data.Scientific (Scientific, scientific)
 import Data.Semigroup qualified as Semigroup
 import Data.Sequence (Seq)
 import Data.Set (Set)
@@ -1073,6 +1073,31 @@ aesonCompat gen = it (show (typeRep (Proxy @a))) $
     parsed :: Either e a -> Maybe Value
     parsed = either (const Nothing) (Just . toJSON)
 
+{- | Validate parsing a bounded integral type against @aeson@'s `parseJSON`,
+at & past its bounds, with & without exponents, from values & from text.
+-}
+boundedCompat
+  :: forall a
+   . (Json a, FromJSON a, ToJSON a, Integral a, Bounded a, Typeable a)
+  => Spec
+boundedCompat = it (show (typeRep (Proxy @a)) <> " at its bounds") $
+  for_ numbers $ \n -> do
+    let value = toJSON n
+        expected = parsed (parseEither (parseJSON @a) value)
+    parsed (jsonParse @a value) `shouldBe` expected
+    parsed (jsonDecode @a (encode value)) `shouldBe` expected
+  where
+    parsed :: Either e a -> Maybe Value
+    parsed = either (const Nothing) (Just . toJSON)
+    low = toInteger (minBound @a)
+    high = toInteger (maxBound @a)
+    -- Each edge with no exponent, as @aeson@ parses it, & as tenths.
+    numbers =
+      [ number
+      | i <- [low - 1, low, 0, high, high + 1]
+      , number <- [scientific i 0, scientific (i * 10) (-1)]
+      ] <> [scientific 13 1, 1.5]
+
 {- | Validate a `Json` instance against @aeson@'s `ToJSON` instance,
 for types @aeson@ can encode but not decode:
 printing agrees with `toJSON`, and parsing it reproduces the encoding.
@@ -1117,6 +1142,16 @@ aesonSpec = describe "Json agrees with aeson" $ do
   aesonCompat @Word16 arbitrary
   aesonCompat @Word32 arbitrary
   aesonCompat @Word64 arbitrary
+  boundedCompat @Int
+  boundedCompat @Int8
+  boundedCompat @Int16
+  boundedCompat @Int32
+  boundedCompat @Int64
+  boundedCompat @Word
+  boundedCompat @Word8
+  boundedCompat @Word16
+  boundedCompat @Word32
+  boundedCompat @Word64
   aesonCompat @Integer arbitrary
   aesonCompat @Natural arbitrary
   aesonCompat @CTime (CTime <$> arbitrary)

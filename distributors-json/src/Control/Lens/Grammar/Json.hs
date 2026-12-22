@@ -113,6 +113,7 @@ module Control.Lens.Grammar.Json
   , ViaJson (..)
     -- * Grammar
   , JsonVal (..)
+  , JsonBounded (..)
   , JsonObj (..), (!=)
   , JsonTup (..)
   , JsonStr (..), jsonEnum
@@ -443,26 +444,13 @@ class
   jsonNull :: p () ()
   jsonBool :: p Bool Bool
   jsonNumber :: p Scientific Scientific
-  jsonInt :: p Int Int
-  jsonInt = jsonBoundedInteger
-  jsonInt8 :: p Int8 Int8
-  jsonInt8 = jsonBoundedInteger
-  jsonInt16 :: p Int16 Int16
-  jsonInt16 = jsonBoundedInteger
-  jsonInt32 :: p Int32 Int32
-  jsonInt32 = jsonBoundedInteger
-  jsonInt64 :: p Int64 Int64
-  jsonInt64 = jsonBoundedInteger
-  jsonWord :: p Word Word
-  jsonWord = jsonBoundedInteger
-  jsonWord8 :: p Word8 Word8
-  jsonWord8 = jsonBoundedInteger
-  jsonWord16 :: p Word16 Word16
-  jsonWord16 = jsonBoundedInteger
-  jsonWord32 :: p Word32 Word32
-  jsonWord32 = jsonBoundedInteger
-  jsonWord64 :: p Word64 Word64
-  jsonWord64 = jsonBoundedInteger
+  {- | An integer of a bounded type, by its t'JsonBounded' tag,
+  so that interpreters choose code for each type,
+  rather than for any `Integral` & `Bounded` type.
+  -}
+  jsonBounded :: JsonBounded a -> p a a
+  jsonBounded bounded =
+    withBounded bounded (\_ -> _BoundedInteger ?< jsonNumber)
   jsonInteger :: p Integer Integer
   jsonInteger = _Integer ?< jsonNumber
   jsonNatural :: p Natural Natural
@@ -530,6 +518,41 @@ class
     , _Object . iso KeyMap.toList KeyMap.fromList
       >? jsonObject (jsonDict jsonKeyText jsonValue)
     ]
+
+-- | The bounded integral types of `jsonBounded`.
+data JsonBounded a where
+  JsonInt :: JsonBounded Int
+  JsonInt8 :: JsonBounded Int8
+  JsonInt16 :: JsonBounded Int16
+  JsonInt32 :: JsonBounded Int32
+  JsonInt64 :: JsonBounded Int64
+  JsonWord :: JsonBounded Word
+  JsonWord8 :: JsonBounded Word8
+  JsonWord16 :: JsonBounded Word16
+  JsonWord32 :: JsonBounded Word32
+  JsonWord64 :: JsonBounded Word64
+
+{- | Continue with a bounded integral type's instances & its @aeson@ encoder,
+in a branch of each type, which an interpreter specializes.
+Each branch applies the continuation at its own type, rather than at @a@,
+so that rules which specialize to that type, like `toBoundedInteger`'s, fire.
+-}
+withBounded
+  :: JsonBounded a
+  -> (forall b. (Integral b, Bounded b) => (b -> Encoding) -> p b b)
+  -> p a a
+withBounded bounded continue = case bounded of
+  JsonInt -> continue Encoding.int
+  JsonInt8 -> continue Encoding.int8
+  JsonInt16 -> continue Encoding.int16
+  JsonInt32 -> continue Encoding.int32
+  JsonInt64 -> continue Encoding.int64
+  JsonWord -> continue Encoding.word
+  JsonWord8 -> continue Encoding.word8
+  JsonWord16 -> continue Encoding.word16
+  JsonWord32 -> continue Encoding.word32
+  JsonWord64 -> continue Encoding.word64
+{-# INLINE withBounded #-}
 
 -- | The type of a grammar, by `Typeable`, which names its `jsonTyped` rule.
 jsonTypeRep :: forall a p. Typeable a => p a a -> SomeTypeRep
@@ -635,7 +658,7 @@ class Alternator q => JsonTup p q | q -> p where
 Each key may be read or written at most once.
 A required property, @k !: v@, is like TypeScript's @{k: T}@,
 and an optional property, @k ?: v@, may be missing, like @{k?: T}@.
-A property with a default, @"limit" ?: jsonInt != 10@,
+A property with a default, @"limit" ?: json != 10@,
 like @aeson@'s @.:?@ & @.!=@, is missing exactly when it's the default.
 Its properties are `JsonVal` grammars, which determine its type.
 -}
@@ -866,12 +889,19 @@ numberParsor match matchToken = jsonParsor startsScalar
 -- | A bounded integral t'JsonParsor'.
 boundedIntParsor
   :: forall a. (Integral a, Bounded a) => JsonParsor a a
-boundedIntParsor = numberParsor toBoundedInteger $ \case
-  Tokens.NumInteger i
-    | i >= toInteger (minBound @a) && i <= toInteger (maxBound @a) ->
-        Just (fromInteger i)
-    | otherwise -> Nothing
+boundedIntParsor = numberParsor bounded $ \case
+  Tokens.NumInteger i -> inBounds i
   num -> toBoundedInteger (tokenScientific num)
+  where
+    -- An integer as @aeson@ parses one, with no exponent, is checked in place.
+    bounded n
+      | base10Exponent n == 0 = inBounds (coefficient n)
+      | otherwise = toBoundedInteger n
+    {-# INLINE inBounds #-}
+    inBounds i
+      | i >= toInteger (minBound @a) && i <= toInteger (maxBound @a) =
+          Just (fromInteger i)
+      | otherwise = Nothing
 {-# INLINE boundedIntParsor #-}
 
 tokenScientific :: Tokens.Number -> Scientific
@@ -1080,26 +1110,8 @@ instance JsonVal JsonParsor where
   {-# INLINE jsonBool #-}
   jsonNumber = numberParsor Just (Just . tokenScientific)
   {-# INLINE jsonNumber #-}
-  jsonInt = boundedIntParsor
-  {-# INLINE jsonInt #-}
-  jsonInt8 = boundedIntParsor
-  {-# INLINE jsonInt8 #-}
-  jsonInt16 = boundedIntParsor
-  {-# INLINE jsonInt16 #-}
-  jsonInt32 = boundedIntParsor
-  {-# INLINE jsonInt32 #-}
-  jsonInt64 = boundedIntParsor
-  {-# INLINE jsonInt64 #-}
-  jsonWord = boundedIntParsor
-  {-# INLINE jsonWord #-}
-  jsonWord8 = boundedIntParsor
-  {-# INLINE jsonWord8 #-}
-  jsonWord16 = boundedIntParsor
-  {-# INLINE jsonWord16 #-}
-  jsonWord32 = boundedIntParsor
-  {-# INLINE jsonWord32 #-}
-  jsonWord64 = boundedIntParsor
-  {-# INLINE jsonWord64 #-}
+  jsonBounded bounded = withBounded bounded (\_ -> boundedIntParsor)
+  {-# INLINE jsonBounded #-}
   jsonInteger = numberParsor (preview _Integer) $ \case
     Tokens.NumInteger i -> Just i
     num -> preview _Integer (tokenScientific num)
@@ -1653,11 +1665,14 @@ class AesonStr val => AesonVal val where
     -> (forall r. (a -> c -> r -> r) -> r -> m -> r)
     -> (c -> val) -> m -> val
   aesonValue :: Value -> val
-  -- | A key of an object, encoded once, before printing its properties.
+  -- | A key of an object, as it's rendered.
   type AesonKey val
   -- | The properties of an object, as they're rendered.
   type AesonProps val
   aesonKey :: Key -> AesonKey val
+  -- | Render a key which an object names, which is rendered once.
+  aesonLiteralKey :: Key -> AesonKey val
+  aesonLiteralKey = aesonKey @val
   aesonProp :: AesonKey val -> val -> AesonProps val -> AesonProps val
   aesonPropsEmpty :: AesonProps val
   aesonProps :: AesonProps val -> val
@@ -1713,11 +1728,20 @@ fillValueMap arr = go
       let v = indexSmallArray arr idx
       in v `seq` MapInternal.Bin sz k v (go l) (go r)
 
--- | A pre-encoded object key, as @{"k":@ when first or @,"k":@ after another.
+-- | An encoded object key, as @{"k":@ when first or @,"k":@ after another.
 data EncodedKey = EncodedKey !Encoding !Encoding
 
+-- | Encode a key as it's printed.
 encodeKey :: Key -> EncodedKey
-encodeKey k = EncodedKey (bake '{') (bake ',')
+encodeKey k = EncodedKey
+  (openBrace EncodingInternal.>< quoted EncodingInternal.>< colon)
+  (EncodingInternal.comma EncodingInternal.>< quoted EncodingInternal.>< colon)
+  where
+    quoted = Encoding.text (Key.toText k)
+
+-- | Encode a key once, to bytes, which are copied as it's printed.
+bakeKey :: Key -> EncodedKey
+bakeKey k = EncodedKey (bake '{') (bake ',')
   where
     quoted = LByteString.toStrict
       (Encoding.encodingToLazyByteString (Encoding.text (Key.toText k)))
@@ -1812,7 +1836,9 @@ instance AesonVal Value where
   {-# INLINE aesonPropsEmpty #-}
   {-# INLINE aesonProps #-}
 
--- | Keys are rendered once, as their quoted strings, & properties as a series.
+{- | The keys which an object names are rendered once, as their quoted strings,
+& properties as a series.
+-}
 instance AesonVal Encoding where
   aesonNull = Encoding.null_
   aesonBool = Encoding.bool
@@ -1838,6 +1864,7 @@ instance AesonVal Encoding where
   type AesonKey Encoding = EncodedKey
   type AesonProps Encoding = EncodingBuilder
   aesonKey = encodeKey
+  aesonLiteralKey = bakeKey
   aesonProp (EncodedKey first next) value (EncodingBuilder rest) =
     EncodingBuilder $ \hasPrev ->
       (if hasPrev then next else first)
@@ -1871,6 +1898,7 @@ instance AesonVal Encoding where
   {-# INLINE aesonMap #-}
   {-# INLINE aesonValue #-}
   {-# INLINE aesonKey #-}
+  {-# INLINE aesonLiteralKey #-}
   {-# INLINE aesonProp #-}
   {-# INLINE aesonPropsEmpty #-}
   {-# INLINE aesonProps #-}
@@ -1945,8 +1973,11 @@ data ObjPrintor val a b = ObjPrintor
   , objPrintorRest :: !Bool
   , objPrintorTotal :: !(Set SomeTypeRep -> Bool)
   , objPrintorRender :: !(a -> AesonProps val -> AesonProps val)
-  , objPrintorCheck :: !(a -> Either JsonError [(Key, val)])
+  , objPrintorCheck :: !(a -> Either JsonError [Checked val])
   }
+
+-- | A checked property, by its key, as it's rendered, & its value.
+type Checked val = (Key, AesonKey val, val)
 
 printDuplicate :: Key -> Either JsonError a
 printDuplicate key = jsonMissing ("key " <> showKey key <> " twice") Nothing
@@ -2033,17 +2064,8 @@ instance AesonVal val => JsonVal (JsonPrintor val) where
   jsonBool = printing aesonBool
   {-# INLINE jsonBool #-}
   jsonNumber = printing aesonNumber
-  jsonInt = printing (aesonIntegral Encoding.int)
-  {-# INLINE jsonInt #-}
-  jsonInt8 = printing (aesonIntegral Encoding.int8)
-  jsonInt16 = printing (aesonIntegral Encoding.int16)
-  jsonInt32 = printing (aesonIntegral Encoding.int32)
-  jsonInt64 = printing (aesonIntegral Encoding.int64)
-  jsonWord = printing (aesonIntegral Encoding.word)
-  jsonWord8 = printing (aesonIntegral Encoding.word8)
-  jsonWord16 = printing (aesonIntegral Encoding.word16)
-  jsonWord32 = printing (aesonIntegral Encoding.word32)
-  jsonWord64 = printing (aesonIntegral Encoding.word64)
+  jsonBounded bounded = withBounded bounded (printing . aesonIntegral)
+  {-# INLINE jsonBounded #-}
   jsonInteger = printing (aesonIntegral Encoding.integer)
   jsonNatural = printing (aesonIntegral (Encoding.integer . toInteger))
   jsonDouble = printing aesonDouble
@@ -2078,7 +2100,7 @@ instance AesonVal val => JsonVal (JsonPrintor val) where
       in printed `seq` tag printed)
     (fmap tag . jsonAt (Key (Key.fromText k)) . printorCheck p)
     where
-      key = aesonKey @val (Key.fromText k)
+      key = aesonLiteralKey @val (Key.fromText k)
       tag printed = aesonProps (aesonProp key printed (aesonPropsEmpty @val))
   {-# INLINE jsonTag #-}
   jsonMap key = printDistinct Map.foldrWithKey key
@@ -2092,7 +2114,7 @@ instance AesonVal val => JsonVal (JsonPrintor val) where
       | objPrintorRest printor -> trying $ \a -> do
           props <- objPrintorCheck printor a
           maybe (Right (aesonObject props)) printDuplicate
-            (duplicateKey (map fst props))
+            (duplicateKey [key | (key, _, _) <- props])
       | otherwise -> JsonPrintor
         (\rules -> objPrintorTotal printor rules)
         renderObject
@@ -2111,15 +2133,6 @@ instance AesonVal val => JsonVal (JsonPrintor val) where
   {-# INLINE jsonNull #-}
   {-# INLINE jsonNullable #-}
   {-# INLINE jsonNumber #-}
-  {-# INLINE jsonInt8 #-}
-  {-# INLINE jsonInt16 #-}
-  {-# INLINE jsonInt32 #-}
-  {-# INLINE jsonInt64 #-}
-  {-# INLINE jsonWord #-}
-  {-# INLINE jsonWord8 #-}
-  {-# INLINE jsonWord16 #-}
-  {-# INLINE jsonWord32 #-}
-  {-# INLINE jsonWord64 #-}
   {-# INLINE jsonInteger #-}
   {-# INLINE jsonNatural #-}
   {-# INLINE jsonDouble #-}
@@ -2285,22 +2298,21 @@ instance AesonVal val => DisjunctiveMonoid (ObjPrintor val a b) where
 objTrying
   :: AesonVal val
   => ObjPrintor val x y
-  -> (a -> Either JsonError [(Key, val)]) -> ObjPrintor val a b
+  -> (a -> Either JsonError [Checked val]) -> ObjPrintor val a b
 objTrying p check = ObjPrintor (objPrintorShapes p) (objPrintorRest p)
   (const False)
   (\a props -> either (\_ -> props) (`prependProps` props) (check a))
   check
 
 -- | Render checked properties as an object.
-aesonObject :: forall val. AesonVal val => [(Key, val)] -> val
+aesonObject :: forall val. AesonVal val => [Checked val] -> val
 aesonObject props = aesonProps (prependProps props (aesonPropsEmpty @val))
 
--- | Render checked properties before others, encoding their keys.
+-- | Render checked properties before others.
 prependProps
-  :: forall val. AesonVal val
-  => [(Key, val)] -> AesonProps val -> AesonProps val
+  :: AesonVal val => [Checked val] -> AesonProps val -> AesonProps val
 prependProps props rest =
-  foldr (\(key, value) -> aesonProp (aesonKey @val key) value) rest props
+  foldr (\(_, key, value) -> aesonProp key value) rest props
 
 instance AesonVal val => JsonObj (JsonPrintor val) (ObjPrintor val) where
   {-# SPECIALISE instance JsonObj (JsonPrintor Value) (ObjPrintor Value) #-}
@@ -2312,23 +2324,23 @@ instance AesonVal val => JsonObj (JsonPrintor val) (ObjPrintor val) where
       (\(a, c) props -> renderProperty (aesonKey @val (keyOf a)) p c props)
       rest entries)
     (traverse (\(a, c) -> let k = keyOf a in
-      (k,) <$> jsonAt (Key k) (printorCheck p c)))
+      (k, aesonKey @val k,) <$> jsonAt (Key k) (printorCheck p c)))
     where
       keyOf = runKeyPrintor key
   k !: p = ObjPrintor [[key]] False
     (\rules -> printorTotal p rules)
     (renderProperty encodedKey p)
-    (printProperty key p)
+    (printProperty key encodedKey p)
     where
       key = Key.fromText k
-      encodedKey = aesonKey @val key
+      encodedKey = aesonLiteralKey @val key
   k ?: p = ObjPrintor [[key]] False
     (\rules -> printorTotal p rules)
     (\ma rest -> maybe rest (\a -> renderProperty encodedKey p a rest) ma)
-    (maybe (Right []) (printProperty key p))
+    (maybe (Right []) (printProperty key encodedKey p))
     where
       key = Key.fromText k
-      encodedKey = aesonKey @val key
+      encodedKey = aesonLiteralKey @val key
   {-# INLINE jsonDict #-}
   {-# INLINE (!:) #-}
   {-# INLINE (?:) #-}
@@ -2351,7 +2363,7 @@ printTuple tup = case tup @(TupPrintor val) of
 
 -- | Print the properties of a map, whose keys are distinct, as an object.
 printDistinct
-  :: AesonVal val
+  :: forall val a b c d m n. AesonVal val
   => (forall r. (a -> c -> r -> r) -> r -> m -> r)
   -> (forall k. JsonStr k => k a b)
   -> JsonPrintor val c d -> JsonPrintor val m n
@@ -2361,7 +2373,8 @@ printDistinct fold key p = JsonPrintor
   (fmap aesonObject . fold check (Right []))
   where
     keyOf = runKeyPrintor key
-    check a c rest = (:) . (k,) <$> jsonAt (Key k) (printorCheck p c) <*> rest
+    check a c rest =
+      (:) . (k, aesonKey @val k,) <$> jsonAt (Key k) (printorCheck p c) <*> rest
       where
         k = keyOf a
 
@@ -2374,9 +2387,10 @@ renderProperty key p a rest =
 {-# INLINE renderProperty #-}
 
 printProperty
-  :: Key -> JsonPrintor val a b -> a -> Either JsonError [(Key, val)]
-printProperty key p a =
-  (\printed -> [(key, printed)]) <$> jsonAt (Key key) (printorCheck p a)
+  :: Key -> AesonKey val -> JsonPrintor val a b -> a
+  -> Either JsonError [Checked val]
+printProperty key encoded p a = (\printed -> [(key, encoded, printed)])
+  <$> jsonAt (Key key) (printorCheck p a)
 
 -- Types of JSON --
 
@@ -2951,9 +2965,6 @@ boundedScientific s = s <$ guard (abs (base10Exponent s) <= 1024)
 _BoundedInteger :: (Integral a, Bounded a) => Prism' Scientific a
 _BoundedInteger = prism' fromIntegral toBoundedInteger
 
-jsonBoundedInteger :: (Integral a, Bounded a, JsonVal p) => p a a
-jsonBoundedInteger = _BoundedInteger ?< jsonNumber
-
 _Integer :: Prism' Scientific Integer
 _Integer = prism' fromInteger $
   boundedScientific >=> either (const Nothing) Just . floatingOrInteger @Double
@@ -3093,43 +3104,43 @@ instance HasResolution a => Json (Fixed a) where
   json = jsonRealFrac
   jsonKey = Just (iso realToFrac realToFrac >~ jsonScientificKey)
 instance Json Int where
-  json = jsonTyped jsonInt
+  json = jsonTyped (jsonBounded JsonInt)
   {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Int8 where
-  json = jsonTyped jsonInt8
+  json = jsonTyped (jsonBounded JsonInt8)
   {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Int16 where
-  json = jsonTyped jsonInt16
+  json = jsonTyped (jsonBounded JsonInt16)
   {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Int32 where
-  json = jsonTyped jsonInt32
+  json = jsonTyped (jsonBounded JsonInt32)
   {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Int64 where
-  json = jsonTyped jsonInt64
+  json = jsonTyped (jsonBounded JsonInt64)
   {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Word where
-  json = jsonTyped jsonWord
+  json = jsonTyped (jsonBounded JsonWord)
   {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Word8 where
-  json = jsonTyped jsonWord8
+  json = jsonTyped (jsonBounded JsonWord8)
   {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Word16 where
-  json = jsonTyped jsonWord16
+  json = jsonTyped (jsonBounded JsonWord16)
   {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Word32 where
-  json = jsonTyped jsonWord32
+  json = jsonTyped (jsonBounded JsonWord32)
   {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Word64 where
-  json = jsonTyped jsonWord64
+  json = jsonTyped (jsonBounded JsonWord64)
   {-# INLINE json #-}
   jsonKey = Just (jsonIntKey _BoundedInteger)
 instance Json Integer where
@@ -3342,9 +3353,9 @@ instance (Eq k, Hashable k, Json k, Json v) => Json (HashMap k v) where
 instance Json Key where
   json = jsonKeyText
   jsonKey = Just jsonKeyText
+-- | A map, by `jsonMap`, since its keys are distinct.
 instance Json v => Json (KeyMap v) where
-  json = iso KeyMap.toList KeyMap.fromList
-    >~ jsonObject (jsonDict jsonKeyText json)
+  json = iso KeyMap.toMap KeyMap.fromMap >~ jsonMap jsonKeyText json
 instance Json Value where
   json = jsonValue
 instance Json DotNetTime where
