@@ -66,6 +66,7 @@ import Control.Monad.Trans.Writer.Lazy qualified as LazyW
 import Control.Monad.Trans.Writer.Strict qualified as StrictW
 import Data.Functor.Reverse (Reverse)
 import Data.Bits (Bits (..))
+import Data.Foldable (toList)
 import Data.Maybe (isJust)
 import Data.Int (Int8, Int16, Int32, Int64)
 import Data.IntMap (IntMap)
@@ -107,13 +108,19 @@ class DisjunctiveMonoid a where
   (>|<) = (<|>)
   infixl 3 >|<
 
--- | cumulative disjunction
+{- | cumulative disjunction, from the first disjunct,
+which is `falseP` only when there are none
+-}
 orP :: (Foldable f, DisjunctiveMonoid a) => f a -> a
-orP = foldl' (>|<) falseP
+orP = anyP id
 
--- | existential
+{- | existential, from the first disjunct,
+which is `falseP` only when there are none
+-}
 anyP :: (Foldable f, DisjunctiveMonoid b) => (a -> b) -> f a -> b
-anyP f = foldl' (\b a -> b >|< f a) falseP
+anyP f as = case toList as of
+  [] -> falseP
+  a : rest -> foldl' (\b a' -> b >|< f a') (f a) rest
 
 {- | A `BooleanAlgebra`, like `Bool`, supporting classical logical operations,
 with disjunction `>|<` & false `falseP`.
