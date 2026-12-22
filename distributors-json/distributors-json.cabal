@@ -326,7 +326,7 @@ benchmark json
       TypeOperators
       UndecidableInstances
       UndecidableSuperClasses
-  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -O2 -rtsopts
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -O2 -rtsopts -with-rtsopts=-T
   build-depends:
       aeson >=2.2 && <3
     , base >=4.20 && <5

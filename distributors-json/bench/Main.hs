@@ -8,10 +8,12 @@
 module Main (main) where
 
 import Control.DeepSeq (NFData)
+import Control.Lens (Prism', prism')
 import Control.Lens.Grammar.Json
 import Data.Kind (Type)
 import Data.SOP (All)
-import Control.Lens.Grammar (ParsecState (..), unparsecG)
+import Control.Lens.Grammar
+  (ParsecState (..), orP, unparsecG, (>*), (>*<), (>?))
 import Control.Lens.Grammar.TypeScript
 import Data.Foldable (toList)
 import Data.Sequence qualified as Seq
@@ -20,6 +22,9 @@ import Data.Aeson
   , genericToEncoding, object, (.=)
   )
 import Data.Aeson.Encoding (encodingToLazyByteString)
+import Data.Aeson.Key qualified as Key
+import Data.Aeson.KeyMap (KeyMap)
+import Data.Aeson.KeyMap qualified as KeyMap
 import Data.Aeson.Types (parseEither)
 import Data.ByteString.Lazy (ByteString)
 import Data.HashMap.Strict (HashMap)
@@ -94,6 +99,30 @@ data Term = Negate Term | Add Term Term | Literal Int
   deriving stock (Show, Generic)
   deriving anyclass (NFData, Json, FromJSON)
 instance ToJSON Term where toEncoding = genericToEncoding defaultOptions
+
+{- | A sum of records by prisms, as "Control.Lens.Grammar.Json" writes one,
+of the JSON of @aeson@'s generic tagged objects.
+-}
+data Figure = Disc {radius :: Double} | Box {width :: Double, height :: Double}
+  deriving stock (Show, Generic)
+  deriving anyclass (NFData, FromJSON)
+instance ToJSON Figure where toEncoding = genericToEncoding defaultOptions
+instance Json Figure where
+  json = jsonTyped $ orP
+    [ _Disc >? jsonObject ("tag" !: "Disc" >* "radius" !: json)
+    , _Box >? jsonObject
+        ("tag" !: "Box" >* ("width" !: json >*< "height" !: json))
+    ]
+
+_Disc :: Prism' Figure Double
+_Disc = prism' Disc $ \case
+  Disc r -> Just r
+  _ -> Nothing
+
+_Box :: Prism' Figure (Double, Double)
+_Box = prism' (uncurry Box) $ \case
+  Box w h -> Just (w, h)
+  _ -> Nothing
 
 -- | Twelve nested pairs, each its own type alias.
 type Twice12 = Twice (Twice (Twice (Twice (Twice (Twice (Twice (Twice
@@ -214,6 +243,20 @@ hashMap :: HashMap Text Int
 hashMap =
   HashMap.fromList [("key" <> Text.pack (show i), i) | i <- [1 .. 1000]]
 
+keyMap :: KeyMap Int
+keyMap = KeyMap.fromList
+  [(Key.fromText ("key" <> Text.pack (show i)), i) | i <- [1 .. 1000]]
+
+figures :: [Figure]
+figures = take 3000 (cycle [Disc 1.5, Box 2 3])
+
+figureMap :: Map Text Figure
+figureMap = Map.fromList
+  [ ("key" <> Text.pack (show i), if even i then Disc d else Box d 3)
+  | i <- [1 .. 1000 :: Int]
+  , let d = fromIntegral i / 4
+  ]
+
 times :: [UTCTime]
 times =
   [posixSecondsToUTCTime (fromIntegral i * 1234.5) | i <- [1 .. 1000 :: Int]]
@@ -333,6 +376,9 @@ main = defaultMain
   , dataset "eithers" eithers
   , dataset "longTexts" longTexts
   , dataset "hashMap" hashMap
+  , dataset "keyMap" keyMap
+  , dataset "prismSums" figures
+  , dataset "prismSumMap" figureMap
   , dataset "value" value
   , dataset "twitter10" Doc.twitter10
   , dataset "twitter100" Doc.twitter100

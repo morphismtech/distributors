@@ -127,6 +127,8 @@ benchmarks:
     ghc-options:
       - -O2
       - -rtsopts
+      # Collect statistics, so that bytes allocated & copied are measured.
+      - -with-rtsopts=-T
     dependencies:
       - deepseq >= 1.4 && < 2
       - distributors-json
