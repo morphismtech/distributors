@@ -1,0 +1,628 @@
+{-# LANGUAGE CPP #-}
+{-# OPTIONS_GHC -Wno-orphans #-}
+module Properties.Kleene (kleeneProperties) where
+
+import Control.Lens.Grammar
+import Control.Monad (replicateM)
+import Control.Monad.State (evalState)
+import Data.Char (isControl, toUpper)
+import Data.Foldable (for_)
+import Data.Int (Int8)
+import Data.List (inits, tails)
+import Data.Maybe (isNothing)
+import Data.String (fromString)
+import Data.Void (Void)
+import GHC.Exts (fromList, toList)
+import qualified Numeric
+import System.Random (mkStdGen)
+import Test.Hspec
+import Test.Hspec.QuickCheck (modifyMaxSize, modifyMaxSuccess, prop)
+import Test.QuickCheck
+
+#if !MIN_VERSION_QuickCheck(2,17,0)
+import Data.Char (GeneralCategory)
+
+-- | QuickCheck 2.17's instance, for earlier versions.
+instance Arbitrary GeneralCategory where
+  arbitrary = arbitraryBoundedEnum
+  shrink = shrinkBoundedEnum
+#endif
+
+instance Arbitrary (TokenClass Char) where
+  arbitrary = sized go
+    where
+      go 0 = frequency
+        [ (1, pure falseP)
+        , (1, pure trueP)
+        , (4, oneOf <$> (arbitrary :: Gen [Char]))
+        , (4, notOneOf <$> (arbitrary :: Gen [Char]))
+        , (3, asIn <$> arbitrary)
+        , (3, notAsIn <$> arbitrary)
+        ]
+      go n = frequency
+        [ (2, go 0)
+        , (2, (>|<) <$> go (n `div` 2) <*> go (n `div` 2))
+        , (2, (>&<) <$> go (n `div` 2) <*> go (n `div` 2))
+        , (1, notP <$> go (n - 1))
+        ]
+
+instance Arbitrary (RegEx Char Void) where
+  arbitrary = sized go
+    where
+      go 0 = frequency
+        [ (1, pure (falseP :: RegEx Char Void))
+        , (1, pure (mempty :: RegEx Char Void))
+        , (6, tokenClass <$> (arbitrary :: Gen (TokenClass Char)))
+        ]
+      go n = frequency
+        [ (2, go 0)
+        , (2, (<>) <$> go (n `div` 2) <*> go (n `div` 2))
+        , (2, (>|<) <$> go (n `div` 2) <*> go (n `div` 2))
+        , (1, starK <$> go (n - 1))
+        , (1, plusK <$> go (n - 1))
+        , (1, optK <$> go (n - 1))
+        , (1, do
+            lo <- choose (0, 3)
+            hi <- elements [Nothing, Just lo, Just (lo + 1), Just (lo + 2)]
+            quantK lo hi <$> go (n - 1))
+        ]
+
+-- | Regular expressions over two tokens, so that items repeat,
+-- & sequences often begin with nullable items.
+twoTokenRegEx :: Gen (RegEx Char String)
+twoTokenRegEx = sized go
+  where
+    go 0 = elements [token 'a', token 'b']
+    go n = frequency
+      [ (1, go 0)
+      , (3, (<>) <$> go (n `div` 2) <*> go (n `div` 2))
+      , (1, (>|<) <$> go (n `div` 2) <*> go (n `div` 2))
+      , (2, starK <$> go (n `div` 2))
+      , (1, plusK <$> go (n `div` 2))
+      , (2, optK <$> go (n `div` 2))
+      , (1, do
+          lo <- choose (0, 3)
+          hi <- elements [Nothing, Just lo, Just (lo + 1), Just (lo + 2)]
+          quantK lo hi <$> go (n `div` 2))
+      ]
+
+-- | Patterns whose derivatives solve equations of their rules.
+derivativePatterns :: [String]
+derivativePatterns =
+  [ "a?b"
+  , "(a?b?)*a"
+  , "(a|b?)(a|b?)(a|b?)?a"
+  -- right, middle, left & hidden left recursion
+  , "\\q{s}\n{s} = a\\q{s}|b"
+  , "\\q{s}\n{s} = a\\q{s}b|"
+  , "\\q{s}\n{s} = \\q{s}a|b"
+  , "\\q{s}\n{s} = a?\\q{s}a|b"
+  -- itself, ambiguous & mutual left recursion
+  , "\\q{s}\n{s} = \\q{s}|b"
+  , "\\q{s}\n{s} = \\q{s}\\q{s}|a|"
+  , "\\q{s}\n{s} = \\q{t}a|b\n{t} = \\q{s}b|a"
+  ]
+
+kleeneProperties :: Spec
+kleeneProperties = do
+  -- Small regular expressions, since `readG` backtracks exponentially.
+  describe "Read & Show, as of strings" $ modifyMaxSize (const 8) $ do
+    prop "read . show = id for SaratiReg" $ \(x :: RegEx Char Void) ->
+      let r = reparsed (SaratiReg x) in read (show r) === r
+    prop "reads a SaratiReg within a list & a Maybe" $ \(x :: RegEx Char Void) ->
+      let r = reparsed (SaratiReg x)
+      in read (show [r, r]) === [r, r] .&&. read (show (Just r)) === Just r
+    prop "reads a SaratiReg, leaving the rest" $ \(x :: RegEx Char Void) ->
+      let r = reparsed (SaratiReg x)
+      in reads (show r <> " rest") === [(r, " rest")]
+    it "read . show = id for Sarati" $ do
+      let bnf = fromString "\\q{a}|b*\n{a} = a" :: Sarati
+      read (show bnf) `shouldBe` bnf
+      read (show [bnf]) `shouldBe` [bnf]
+  describe "SaratiReg escapes control characters" $ do
+    let
+      controls = [c | c <- ['\NUL' .. '\x9F'], isControl c]
+      followers = ['A' .. 'Z'] <> ['a' .. 'z'] <> ['0' .. '9'] <> "{}"
+    it "by letter if common, & otherwise in hex" $
+      toList (SaratiReg (terminal "\t\n\x88")) `shouldBe` "\\t\\n\\x{88}"
+    it "reads common ones in hex too" $
+      fromString "\\x{9}\\x{a}" `shouldBe` SaratiReg (terminal "\t\n")
+    it "round trip, alone & before letters, digits & braces" $
+      for_ controls $ \c -> for_ ("" : map pure followers) $ \rest ->
+        let r = SaratiReg (terminal (c : rest)) in reparsed r `shouldBe` r
+  describe "KleeneStarAlgebra" $ do
+    prop "starK x = optK (plusK x)" $ \(x :: RegEx Char Void) ->
+      starK x == optK (plusK x)
+    prop "plusK x = x <> starK x" $ \(x :: RegEx Char Void) ->
+      plusK x == x <> starK x
+    prop "optK x = mempty >|< x" $ \(x :: RegEx Char Void) ->
+      optK x == (mempty >|< x)
+    prop "quantK 0 Nothing = starK" $ \(x :: RegEx Char Void) ->
+      quantK 0 Nothing x === starK x
+    prop "quantK 1 Nothing = plusK" $ \(x :: RegEx Char Void) ->
+      quantK 1 Nothing x === plusK x
+    prop "quantK 0 (Just 1) = optK" $ \(x :: RegEx Char Void) ->
+      quantK 0 (Just 1) x === optK x
+    prop "quantK 0 (Just 0) = mempty" $ \(x :: RegEx Char Void) ->
+      quantK 0 (Just 0) x === mempty
+    prop "quantK 1 (Just 1) = id" $ \(x :: RegEx Char Void) ->
+      quantK 1 (Just 1) x === x
+    prop "quantK lo (Just hi) = falseP when lo > hi" $
+      \(x :: RegEx Char Void) ->
+        forAll (choose (1, 5)) $ \lo ->
+          forAll (choose (0, lo - 1)) $ \hi ->
+            quantK lo (Just hi) x === falseP
+    prop "x >|< x = x" $ \(x :: RegEx Char Void) ->
+      (x >|< x) == x
+    prop "falseP >|< x = x" $ \(x :: RegEx Char Void) ->
+      (falseP >|< x) == x
+    prop "x >|< falseP = x" $ \(x :: RegEx Char Void) ->
+      (x >|< falseP) == x
+    prop "x >|< mempty = optK x" $ \(x :: RegEx Char Void) ->
+      (x >|< mempty) == optK x
+    prop "falseP <> x = falseP" $ \(x :: RegEx Char Void) ->
+      (falseP <> x) == falseP
+    prop "x <> falseP = falseP" $ \(x :: RegEx Char Void) ->
+      (x <> falseP) == falseP
+    prop "mempty <> x = x" $ \(x :: RegEx Char Void) ->
+      (mempty <> x) == x
+    prop "x <> mempty = x" $ \(x :: RegEx Char Void) ->
+      (x <> mempty) == x
+    prop "(x <> y) <> z = x <> (y <> z)" $ \(x :: RegEx Char Void) y z ->
+      (x <> y) <> z === x <> (y <> z)
+    -- Not up to `==`, as regrouping can change which repetition absorbs
+    -- an item: (a* <> a) <> b+(ab+)* is a+b+(ab+)*, but
+    -- a* <> (a <> b+(ab+)*) is a*(ab+)+.
+    prop "(x <> y) <> z = x <> (y <> z), over two tokens, up to matching" $
+      forAll twoTokenRegEx $ \x -> forAll twoTokenRegEx $ \y ->
+        forAll twoTokenRegEx $ \z -> conjoin
+          [ counterexample w
+              ((w =~ ((x <> y) <> z)) === (w =~ (x <> (y <> z))))
+          | n <- [0 .. 6 :: Int], w <- replicateM n "ab" ]
+    it "x <> starK x = plusK x, after & before other items" $
+      toList (SaratiReg (terminal "xyab" <> starK (terminal "ab") <> terminal "z"))
+        `shouldBe` "xy(ab)+z"
+    -- Within a time limit, as building them took quartic time.
+    it "builds long sequences promptly" $ once $ within 5000000 $
+      let long = take 2000 (cycle ['a' .. 'z'])
+      in conjoin
+        [ toList (SaratiReg (terminal long)) === long
+        , toList (SaratiReg (foldMap token long)) === long
+        , toList (fromString long :: SaratiReg) === long
+        ]
+    prop "(x >|< y) >|< z = x >|< (y >|< z)" $ \(x :: RegEx Char Void) y z ->
+      ((x >|< y) >|< z) === (x >|< (y >|< z))
+    prop "TokenClass: (x >|< y) >|< z = x >|< (y >|< z)" $
+      \(x :: TokenClass Char) y z ->
+        ((x >|< y) >|< z) === (x >|< (y >|< z))
+  describe "quantK, up to matching" $ modifyMaxSize (const 6) $ do
+    let
+      matchesAs :: RegEx Char String -> RegEx Char String -> Property
+      matchesAs x y = conjoin
+        [ counterexample w ((w =~ x) === (w =~ y))
+        | n <- [0 .. 4], w <- replicateM n "ab" ]
+      bounds = do
+        lo <- choose (0, 3)
+        hi <- elements [Nothing, Just lo, Just (lo + 1), Just (lo + 2)]
+        pure (lo, hi)
+      -- no times without a bound is no times
+      times (Just 0) _ = Just 0
+      times _ (Just 0) = Just 0
+      times b d = (*) <$> b <*> d
+    prop "quantK n (Just n) x = mconcat (replicate n x)" $
+      forAll twoTokenRegEx $ \x -> forAll (choose (0, 4)) $ \n ->
+        quantK n (Just n) x `matchesAs` mconcat (replicate n x)
+    prop "quantK (n + 1) hi x = x <> quantK n (subtract 1 <$> hi) x" $
+      forAll twoTokenRegEx $ \x -> forAll bounds $ \(n, hi) ->
+        quantK (n + 1) hi x `matchesAs` (x <> quantK n (subtract 1 <$> hi) x)
+    prop "quantK a b x <> quantK c d x = quantK (a + c) (b + d) x" $
+      forAll twoTokenRegEx $ \x ->
+        forAll bounds $ \(a, b) -> forAll bounds $ \(c, d) ->
+          (quantK a b x <> quantK c d x)
+            `matchesAs` quantK (a + c) ((+) <$> b <*> d) x
+    prop "quantK a b (quantK c d x) = quantK (a * c) (b * d) x, in between" $
+      forAll twoTokenRegEx $ \x ->
+        forAll bounds $ \(a, b) -> forAll bounds $ \(c, d) ->
+          c <= 1 || b == Just a || (a > 0 && isNothing d) ==>
+            quantK a b (quantK c d x) `matchesAs` quantK (a * c) (times b d) x
+  describe "languageSample" $ do
+    let
+      machine :: String -> Transducer Char
+      machine = transducer . runSarati . fromString
+      noSeparator = "[^\\x{2028}\\p{Zl}]"
+      noCategory = toList (SaratiReg (tokenClass (allP notAsIn [minBound ..])))
+      -- Within a time limit, as sampling a class without tokens hung.
+      samples pattern matches = it (show pattern) $ once $ within 5000000 $
+        forAll (languageSample (machine pattern)) matches
+          .&&. matches (evalState (languageSample (machine pattern)) (mkStdGen 1))
+    describe "has no words by a class without tokens, or by endless rules" $ do
+      for_ [noSeparator, noCategory, "a*" <> noSeparator, "\\q{s}\n{s} = a\\q{s}"] $
+        \pattern -> samples pattern (=== [])
+      for_ ["b|" <> noSeparator, "b|a+" <> noSeparator] $
+        \pattern -> samples pattern (=== ["b"])
+    describe "samples rare categories" $ do
+      samples "\\p{Zl}" (=== ["\x2028"])
+      samples "\\p{Cs}" (\ws -> map (map categorize) ws === [[Surrogate]])
+  describe "Prismoids act on KleeneStarAlgebras, by Grammor" $ do
+    let grammor = Grammor :: RegEx Char Void -> Grammor (RegEx Char Void) Char Char
+    prop "mapPrismoid (atLeast 1) (Grammor x) = Grammor (plusK x)" $ \(x :: RegEx Char Void) ->
+      runGrammor (mapPrismoid (atLeast 1) (grammor x)) == plusK x
+    prop "mapPrismoid several (Grammor x) = Grammor (starK x)" $ \(x :: RegEx Char Void) ->
+      runGrammor (mapPrismoid several (grammor x)) == starK x
+    prop "mapPrismoid (opted def) (Grammor x) = Grammor (optK x)" $ \(x :: RegEx Char Void) ->
+      runGrammor (mapPrismoid (opted (only 'a')) (grammor x)) == optK x
+    prop "mapPrismoid (quantified lo hi) (Grammor x) = Grammor (quantK lo hi x)" $
+      \(x :: RegEx Char Void) ->
+        forAll (choose (0, 4)) $ \lo ->
+          forAll (elements [Nothing, Just 0, Just 2, Just 4]) $ \hi ->
+            runGrammor (mapPrismoid (quantified lo hi) (grammor x)) === quantK lo hi x
+  describe "manyTillP & sepBy at Grammor" $ do
+    prop "sepBy sep (several . several) is finite at Grammor" $ \(x :: RegEx Char Void) ->
+      let sep = Grammor (token ',') :: Grammor (RegEx Char Void) () ()
+          r = runGrammor (sepBy sep (several . several) (Grammor x :: Grammor (RegEx Char Void) Char Char))
+      in r == r
+    prop "mapPrismoid skippedMany x = starK x, by Grammor" $ \(x :: RegEx Char Void) ->
+      runGrammor (mapPrismoid skippedMany (Grammor x :: Grammor (RegEx Char Void) Char Char) :: Grammor (RegEx Char Void) () ())
+        == starK x
+    prop "manyTillP x y = starK x <> y, by Grammor" $ \(x :: RegEx Char Void) y ->
+      runGrammor (manyTillP (Grammor x) (Grammor y) :: Grammor (RegEx Char Void) [()] [()])
+        == starK x <> y
+  describe "Counted Prismoids & skippedOptional print & parse, by Printor & Parsor" $
+    modifyMaxSize (const 8) $ do
+      let
+        printed :: Prismoid String String Char Char -> String -> Maybe String
+        printed pat s = ($ "") <$> printP (mapPrismoid pat (anyToken :: Printor String Maybe Char Char)) s
+        parsed :: Prismoid String String Char Char -> String -> Maybe (String, String)
+        parsed pat s = parseP (mapPrismoid pat (anyToken :: Parsor String Maybe Char Char)) s
+        bounded lo hi s = lo <= length s && length s <= hi
+      prop "quantified lo hi prints & parses exactly lo to hi tokens" $
+        \(s :: String) -> forAll (choose (0, 4)) $ \lo -> forAll (choose (0, 4)) $ \hi ->
+          printed (quantified lo (Just hi)) s === (if bounded lo hi s then Just s else Nothing)
+            .&&. (if bounded lo hi s then parsed (quantified lo (Just hi)) s === Just (s, "") else property True)
+      prop "atMost n prints & parses at most n tokens" $
+        \(s :: String) -> forAll (choose (0, 4)) $ \n ->
+          printed (atMost n) s === (if length s <= n then Just s else Nothing)
+            .&&. parsed (atMost n) s === Just (splitAt n s)
+      prop "atLeast n prints & parses at least n tokens" $
+        \(s :: String) -> forAll (choose (0, 4)) $ \n ->
+          printed (atLeast n) s === (if length s >= n then Just s else Nothing)
+            .&&. parsed (atLeast n) s === (if length s >= n then Just (s, "") else Nothing)
+      it "skippedOptional prints nothing, & parses one or none" $ do
+        let comma = token ',' :: Printor String Maybe Char Char
+            comma' = token ',' :: Parsor String Maybe Char Char
+        (($ "") <$> printP (mapPrismoid skippedOptional comma) ()) `shouldBe` Just ""
+        parseP (mapPrismoid skippedOptional comma') "," `shouldBe` Just ((), "")
+        parseP (mapPrismoid skippedOptional comma') "" `shouldBe` Just ((), "")
+        parseP (mapPrismoid skippedOptional comma') "x" `shouldBe` Just ((), "x")
+  describe "Tokenized" $ do
+    it "falseP = tokenClass falseP" $
+      (falseP :: RegEx Char Void) `shouldBe` tokenClass falseP
+    prop "tokenClass x >|< tokenClass y = tokenClass (x >|< y)" $
+      \(x :: TokenClass Char) (y :: TokenClass Char) ->
+        ((tokenClass x :: RegEx Char Void) >|< tokenClass y)
+          == tokenClass (x >|< y)
+  describe "Tokenized RegEx" $ do
+    it "anyToken = tokenClass anyToken" $
+      (anyToken :: RegEx Char Void) `shouldBe` tokenClass anyToken
+    prop "token c = tokenClass (token c)" $
+      \(c :: Char) ->
+        (token c :: RegEx Char Void) == tokenClass (token c)
+    prop "oneOf cs = tokenClass (oneOf cs)" $
+      \(cs :: [Char]) ->
+        (oneOf cs :: RegEx Char Void) == tokenClass (oneOf cs)
+    prop "notOneOf cs = tokenClass (notOneOf cs)" $
+      \(cs :: [Char]) ->
+        (notOneOf cs :: RegEx Char Void) == tokenClass (notOneOf cs)
+    prop "asIn cat = tokenClass (asIn cat)" $
+      \(cat :: GeneralCategory) ->
+        (asIn cat :: RegEx Char Void) == tokenClass (asIn cat)
+    prop "notAsIn cat = tokenClass (notAsIn cat)" $
+      \(cat :: GeneralCategory) ->
+        (notAsIn cat :: RegEx Char Void) == tokenClass (notAsIn cat)
+    it "matching agrees with lifted Bnf on examples" $ do
+      let
+        cases =
+          [ ("", mempty :: RegEx Char String)
+          , ("a", token 'a')
+          , ("b", token 'a')
+          , ("ab", token 'a' <> token 'b')
+          , ("a", token 'a' >|< token 'b')
+          , ("bbb", starK (token 'b'))
+          , ("bbb", plusK (token 'b'))
+          , ("", optK (token 'b'))
+          , ("x", oneOf "xyz")
+          , ("x", notOneOf "abc")
+          , ("A", asIn UppercaseLetter)
+          , ("a", notAsIn UppercaseLetter)
+          , ("abbb", token 'a' <> starK (token 'b'))
+          , ("cat", terminal "cat" >|< terminal "dog")
+          , ("aa", quantK 2 (Just 3) (token 'a'))
+          , ("aaa", quantK 2 (Just 3) (token 'a'))
+          , ("aaaa", quantK 2 (Just 3) (token 'a'))
+          ]
+      for_ cases $ \(word, rex) ->
+        (word =~ rex) `shouldBe` (word =~ liftBnf0 rex)
+  describe "Bnf" $
+    it "combines rules by their names, of any ordered type" $ do
+      let
+        ruled n = Bnf (NonTerminal n) (fromList [(n, token 'a'), (0, token 'b')])
+          :: Bnf Int (RegEx Char Int)
+      ruled 1 >|< ruled 2 `shouldBe` Bnf
+        (NonTerminal 1 >|< NonTerminal 2)
+        (fromList [(0, token 'b'), (1, token 'a'), (2, token 'a')])
+      ruled 1 <> ruled 0 `shouldBe` Bnf
+        (NonTerminal 1 <> NonTerminal 0)
+        (fromList [(0, token 'b'), (1, token 'a')])
+  describe "diffB, the Brzozowski derivative" $ do
+    it "a?b by b matches the empty word, not a" $ do
+      let aOptB = liftBnf0 (optK (token 'a') <> token 'b' :: RegEx Char String)
+      ("" =~ diffB "b" aOptB) `shouldBe` True
+      ("a" =~ diffB "b" aOptB) `shouldBe` False
+    modifyMaxSize (const 6) $ modifyMaxSuccess (const 500) $
+      prop "w =~ diffB [c] x = (c : w) =~ x, over two tokens" $
+        forAll twoTokenRegEx $ \x -> forAll (elements "ab") $ \c ->
+          conjoin
+            [ counterexample (c : w)
+                ((w =~ diffB [c] (liftBnf0 x)) === ((c : w) =~ x))
+            | n <- [0 .. 4], w <- replicateM n "ab" ]
+    -- Within a time limit, as left recursion hung.
+    describe "matches suffixes as the pattern matches words" $
+      for_ derivativePatterns $ \pattern -> it (show pattern) $
+        once $ within 5000000 $
+          let bnf = runSarati (fromString pattern)
+          in conjoin
+            [ counterexample (show (prefix, suffix))
+                ((suffix =~ diffB prefix bnf) === (word =~ bnf))
+            | n <- [0 .. 4], word <- replicateM n "ab"
+            , (prefix, suffix) <- zip (inits word) (tails word) ]
+  describe "BooleanAlgebra TokenClass" $ do
+    it "trueP = anyToken" $
+      (trueP :: TokenClass Char) `shouldBe` anyToken
+    it "trueP = notOneOf []" $
+      (trueP :: TokenClass Char) `shouldBe` notOneOf []
+    it "falseP = oneOf []" $
+      (falseP :: TokenClass Char) `shouldBe` oneOf []
+    prop "notP . oneOf = notOneOf" $
+      \(cs :: [Char]) ->
+        notP (oneOf cs :: TokenClass Char) == notOneOf cs
+    prop "notP . notOneOf = oneOf" $
+      \(cs :: [Char]) ->
+        notP (notOneOf cs :: TokenClass Char) == oneOf cs
+    prop "notP . asIn = notAsIn" $
+      \(cat :: GeneralCategory) ->
+        notP (asIn cat :: TokenClass Char) == notAsIn cat
+    prop "notP . notAsIn = asIn" $
+      \(cat :: GeneralCategory) ->
+        notP (notAsIn cat :: TokenClass Char) == asIn cat
+    prop "x >|< x = x" $ \(x :: TokenClass Char) ->
+      (x >|< x) == x
+    prop "x >&< x = x" $ \(x :: TokenClass Char) ->
+      (x >&< x) == x
+  describe "SaratiChar" $ modifyMaxSize (const 8) $ do
+    prop "read . show = id" $ \(cls :: TokenClass Char) ->
+      let sc = SaratiChar cls
+      in read (show sc) === sc
+    prop "fromList . toList = id" $ \(cls :: TokenClass Char) ->
+      let sc = SaratiChar cls
+      in fromList (toList sc) === sc
+    prop "BooleanAlgebra laws hold up to (=~)" $
+      \(x :: TokenClass Char) (y :: TokenClass Char) (z :: TokenClass Char) (c :: Char) ->
+        let
+          sx = SaratiChar x
+          sy = SaratiChar y
+          sz = SaratiChar z
+        in conjoin
+          [ (c =~ (sx >|< sy)) === (c =~ (sy >|< sx))
+          , (c =~ (sx >&< sy)) === (c =~ (sy >&< sx))
+          , (c =~ (sx >&< (sy >|< sz))) === (c =~ ((sx >&< sy) >|< (sx >&< sz)))
+          , (c =~ (sx >|< notP sx)) === True
+          , (c =~ (sx >&< notP sx)) === False
+          , (c =~ notP (notP sx)) === (c =~ sx)
+          , (c =~ notP (sx >|< sy)) === (c =~ (notP sx >&< notP sy))
+          ]
+  describe "Sarati 1.0 conformance" $ do
+    let
+      parsesFull :: Grammar Char a -> String -> [a]
+      parsesFull g s = [x | (x, "") <- parseG g s]
+      accepts :: Grammar Char a -> String -> Expectation
+      accepts g s = length (parsesFull g s) `shouldBe` 1
+      rejects :: (Show a, Eq a) => Grammar Char a -> String -> Expectation
+      rejects g s = parsesFull g s `shouldBe` []
+    it "self-hosts SaratiChar, SaratiReg, and Sarati grammars" $ do
+      let
+        selfCfg = saratiG saratiGrammar
+        ccText = toList (saratiG saratiCharGrammar)
+        rgText = toList (saratiG saratiRegGrammar)
+        cfgText = toList selfCfg
+      for_ [ccText, rgText, cfgText] $ \doc -> do
+        (doc =~ selfCfg) `shouldBe` True
+        accepts saratiGrammar doc
+        toList (fromString doc :: Sarati) `shouldBe` doc
+    it "handles general \\x{H} escapes over 0x0..0x10FFFF" $ do
+      let
+        boundary =
+          [ '\NUL', '\x1', '\x10', '\x1b', 'a', '\x3bb'
+          , '\x2028', '\x2029', '\x200b', '\x202e'
+          , '\xD800', '\xDFFF', '\xFFFF', '\x10000', '\x10FFFF'
+          ]
+      for_ boundary $ \c -> do
+        let r = SaratiReg (token c)
+        reparsed r `shouldBe` r
+      fromString "\\x{0}\\x{000}\\x{0061}\\x{3BB}\\x{10FFFF}"
+        `shouldBe` SaratiReg (terminal "\NUL\NULa\x3bb\x10FFFF")
+      toList (SaratiReg (terminal "\x2028\x202e\xd800"))
+        `shouldBe` "\\x{2028}\\x{202e}\\x{d800}"
+      for_ ["\\x{}", "\\x{110000}", "\\x{200000}", "\\x{10ffff0}", "\\x{g}"] $
+        rejects saratiRegGrammar
+    it "normalizes quantifiers and rejects stacked unparenthesized ones" $ do
+      toList (fromString "a{0}" :: SaratiReg) `shouldBe` ""
+      toList (fromString "a{1}" :: SaratiReg) `shouldBe` "a"
+      toList (fromString "a{3,2}" :: SaratiReg) `shouldBe` "[]"
+      toList (fromString "a{03}" :: SaratiReg) `shouldBe` "a{3}"
+      toList (fromString "a{0,1}" :: SaratiReg) `shouldBe` "a?"
+      toList (fromString "a{0,}" :: SaratiReg) `shouldBe` "a*"
+      toList (fromString "a{1,}" :: SaratiReg) `shouldBe` "a+"
+      toList (fromString "(a+)*" :: SaratiReg) `shouldBe` "(a+)*"
+      for_ ["a*+", "a??", "a{2}*"] $ rejects saratiRegGrammar
+    it "reads counts up to 1000, & rejects those above" $ do
+      for_ [0 .. 1010 :: Int] $ \n ->
+        parsesFull saratiRegGrammar ("a{" <> show n <> "}")
+          `shouldBe` [SaratiReg (quantK n (Just n) (token 'a')) | n <= 1000]
+      for_ ["a{000}", "a{0001000}", "a{0,1000}", "a{1000,}", "a{1000,0}"] $ \s -> do
+        accepts saratiRegGrammar s
+        accepts saratiGrammar s
+      for_
+        [ "a{01001}", "a{2,1001}", "a{1001,}", "a{1001,2}", "a{10000}"
+        , "a{18446744073709551617}", "a{2,18446744073709551617}"
+        , "a{18446744073709551617,18446744073709551616}"
+        ] $ \s -> do
+          rejects saratiRegGrammar s
+          rejects saratiGrammar s
+    it "prints counts above 1000 by those it reads" $ do
+      let
+        counted lo hi = SaratiReg (quantK lo hi (token 'a'))
+      toList (counted 1000 (Just 1000)) `shouldBe` "a{1000}"
+      toList (counted 2500 (Just 2500)) `shouldBe` "(a{1000}){2}a{500}"
+      toList (counted 2500 Nothing) `shouldBe` "(a{1000}){2}a{500}a*"
+      toList (counted 0 (Just 2500)) `shouldBe` "(a{0,1000}){2}a{0,500}"
+      toList (counted 1000 (Just 1001)) `shouldBe` "a{1000}a?"
+      toList (counted 2000001 (Just 2000001))
+        `shouldBe` "((a{1000}){1000}){2}a"
+      toList (SaratiReg (starK (quantK 1001 (Just 1001) (terminal "ab"))))
+        `shouldBe` "((ab){1000}ab)*"
+      for_ [1000 .. 1004] $ \n ->
+        (replicate n 'a' =~ reparsed (counted 1001 (Just 1003)))
+          `shouldBe` (1001 <= n && n <= 1003)
+    it "accepts bare start, empty start, optional final LF, and rejects bad CFG" $ do
+      let
+        arith = "\\q{sum}\n{factor} = \\q{number}|\\(\\q{sum}\\)\n"
+          <> "{number} = \\p{Nd}+\n{product} = \\q{factor}(\\*\\q{factor})*\n"
+          <> "{sum} = \\q{product}(\\+\\q{product})*"
+        emptyStart = "\n{unused} = a+"
+      for_ ["", "\n", "a", "a\n", "\\q{}", "\\q{}\n{} = a", arith, arith <> "\n", emptyStart, emptyStart <> "\n"] $
+        accepts saratiGrammar
+      ("" =~ (fromString emptyStart :: Sarati)) `shouldBe` True
+      ("a" =~ (fromString emptyStart :: Sarati)) `shouldBe` False
+      ("1+2*3" =~ (fromString arith :: Sarati)) `shouldBe` True
+      fromString "a\n" `shouldBe` (fromString "a" :: Sarati)
+      toList (fromString "\\q{a}\n{a} = xy\n{a} = z" :: Sarati)
+        `shouldBe` "\\q{a}\n{a} = xy|z"
+      toList (rule "" (token 'a') :: Sarati) `shouldBe` "\\q{}\n{} = a"
+      for_ ["a\n\n{b} = c", "a\n\n", "\\-", "\\.", "\x2028", "\x202e", "\xd800"] $
+        rejects saratiGrammar
+      rejects saratiRegGrammar "\\q{foo}"
+    it "embeds SaratiChar ⊂ SaratiReg ⊂ Sarati" $ do
+      let
+        ccExamples =
+          ["[]", "[^]", "[aeiou]", "[^#$%\\P{Cc}]", "\\p{Lu}|\\p{Ll}|\\p{Nd}", "[\\a\\t\\n\\x{1b}]"]
+        rgExamples =
+          [ "[\\+-]?[0123456789]+(.[0123456789]+)?([eE][\\+-]?[0123456789]+)?"
+          , "[0123456789]{1,3}(.[0123456789]{1,3}){3}"
+          ]
+      for_ ccExamples $ \s -> do
+        accepts saratiCharGrammar s
+        accepts saratiRegGrammar s
+        accepts saratiGrammar s
+      for_ rgExamples $ \s -> do
+        accepts saratiRegGrammar s
+        accepts saratiGrammar s
+  describe "Numeric grammars" $ do
+    let
+      printFull :: RegGrammar Char a -> a -> Maybe String
+      printFull g x = ($ "") <$> printG g x
+      parsecFull :: RegGrammar Char a -> String -> Maybe a
+      parsecFull g s = case parsecG g s of
+        st | null (parsecStream st) -> parsecResult st
+        _ -> Nothing
+    prop "binGrammar round-trips and matches Numeric.showBin" $
+      \(NonNegative (n :: Integer)) ->
+        let printed = printFull binGrammar n
+        in printed === Just (Numeric.showBin n "")
+          .&&. (printed >>= parsecFull binGrammar) === Just n
+          .&&. (printed >>= \s -> parsecFull binGrammar ("00" <> s)) === Just n
+          .&&. parsecStream (unparsecG binGrammar n "") === Numeric.showBin n ""
+    prop "octGrammar round-trips and matches Numeric.showOct" $
+      \(NonNegative (n :: Integer)) ->
+        let printed = printFull octGrammar n
+        in printed === Just (Numeric.showOct n "")
+          .&&. (printed >>= parsecFull octGrammar) === Just n
+          .&&. parsecStream (unparsecG octGrammar n "") === Numeric.showOct n ""
+    prop "decGrammar round-trips and matches Numeric.showInt" $
+      \(NonNegative (n :: Integer)) ->
+        let printed = printFull decGrammar n
+        in printed === Just (Numeric.showInt n "")
+          .&&. (printed >>= parsecFull decGrammar) === Just n
+          .&&. parsecStream (unparsecG decGrammar n "") === Numeric.showInt n ""
+    prop "hexGrammar round-trips (upper & lower) and matches Numeric.showHex" $
+      \(NonNegative (n :: Integer)) ->
+        let
+          printed = printFull hexGrammar n
+          expected = Numeric.showHex n ""
+        in printed === Just expected
+          .&&. (printed >>= parsecFull hexGrammar) === Just n
+          .&&. parsecFull hexGrammar (map toUpper expected) === Just n
+          .&&. parsecStream (unparsecG hexGrammar n "") === expected
+    prop "signedGrammar decGrammar round-trips signed Integers" $
+      \(n :: Integer) ->
+        let
+          g :: RegGrammar Char Integer
+          g = signedGrammar decGrammar
+          printed = printFull g n
+        in printed === Just (show n)
+          .&&. (printed >>= parsecFull g) === Just n
+          .&&. parsecStream (unparsecG g n "") === show n
+    it "signedGrammar round-trips every Int8, & the least Int" $ do
+      let
+        signed :: Integral a => RegGrammar Char a
+        signed = signedGrammar decGrammar
+      for_ [minBound .. maxBound :: Int8] $ \n -> do
+        printFull signed n `shouldBe` Just (show n)
+        parsecFull signed (show n) `shouldBe` Just n
+        parsecStream (unparsecG signed n "") `shouldBe` show n
+      printFull signed (minBound :: Int) `shouldBe` Just (show (minBound :: Int))
+      printFull (signedGrammar hexGrammar) (minBound :: Int8) `shouldBe` Just "-80"
+    prop "floatGrammar round-trips non-negative finite Doubles" $
+      \(NonNegative (x :: Double)) -> not (isNaN x || isInfinite x) ==>
+        let
+          printed = printFull floatGrammar x
+          expected = Numeric.showFloat (abs x) ""
+        in printed === Just expected
+          .&&. (printed >>= parsecFull floatGrammar) === Just x
+          .&&. parsecStream (unparsecG floatGrammar x "") === expected
+    prop "signedGrammar floatGrammar round-trips finite Doubles" $
+      \(x :: Double) -> not (isNaN x || isInfinite x) ==>
+        let
+          g :: RegGrammar Char Double
+          g = signedGrammar floatGrammar
+          printed = printFull g x
+        in (printed >>= parsecFull g) === Just x
+    it "handles Numeric edge cases cleanly" $ do
+      let
+        badBase :: RegGrammar Char Integer
+        badBase = intAtBaseGrammar 1 (only 0 >? terminal "0")
+      printFull (decGrammar @Integer) (-1) `shouldBe` Nothing
+      printFull (binGrammar @Integer) (-1) `shouldBe` Nothing
+      printFull (octGrammar @Integer) (-1) `shouldBe` Nothing
+      printFull (hexGrammar @Integer) (-1) `shouldBe` Nothing
+      printFull badBase 0 `shouldBe` Nothing
+      parsecFull badBase "0" `shouldBe` Nothing
+      printFull digitsGrammar "" `shouldBe` Nothing
+      printFull digitsGrammar "12a" `shouldBe` Nothing
+      parsecFull digitsGrammar "007" `shouldBe` Just "007"
+      parsecFull (signedGrammar (decGrammar @Integer)) "+42" `shouldBe` Nothing
+      printFull (floatGrammar @Double) (-1.0) `shouldBe` Nothing
+      printFull (floatGrammar @Double) (0 / 0) `shouldBe` Nothing
+      printFull (floatGrammar @Double) (1 / 0) `shouldBe` Nothing
+      printFull (floatGrammar @Double) (-0.0) `shouldBe` Just "0.0"
+      parsecFull (floatGrammar @Double) "1.5E+2" `shouldBe` Just 150.0
+      parsecFull (floatGrammar @Double) "1e999999999999999999" `shouldBe` Just (1 / 0)
+      parsecFull (floatGrammar @Double) "1e-999999999999999999" `shouldBe` Just 0.0
+      parsecFull (floatGrammar @Double) "0e999999999999999999" `shouldBe` Just 0.0
+      parsecFull (floatGrammar @Double) ".5" `shouldBe` Nothing
+      parsecFull (floatGrammar @Double) "1." `shouldBe` Nothing
+
+-- | A `SaratiReg` as its printed text parses, which `read` reads.
+reparsed :: SaratiReg -> SaratiReg
+reparsed = fromList . toList
+
+
