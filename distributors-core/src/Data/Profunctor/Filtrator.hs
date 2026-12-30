@@ -67,19 +67,15 @@ class (Cochoice p, forall x. Filterable (p x))
 
     > prop> filtrate = mfiltrate
 
-    `filtrate` has a default for `Choice` & `Cochoice` partial profunctors.
+    `filtrate` has a default derived from `Profunctor` & `Filterable`.
     -}
     filtrate
       :: p (Either a c) (Either b d)
       -> (p a b, p c d)
-    default filtrate
-      :: Choice p
-      => p (Either a c) (Either b d)
-      -> (p a b, p c d)
     filtrate =
-      dimapMaybe (Just . Left) (either Just (const Nothing))
+      (lmap Left . mapMaybe (either Just (const Nothing)))
       &&&
-      dimapMaybe (Just . Right) (either (const Nothing) Just)
+      (lmap Right . mapMaybe (either (const Nothing) Just))
 
 -- | A `Monadic` `Alternator` has
 -- an equivalent to `filtrate`, given by `mfiltrate`.
