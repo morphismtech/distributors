@@ -99,7 +99,7 @@ tests:
       - distributors
       - distributors-grammar
       - hspec >= 2.7 && < 3
-      - megaparsec >= 9.0 && < 10
+      - megaparsec >= 9.0 && < 11
       - QuickCheck >= 2.14 && < 3
 
 benchmarks:
