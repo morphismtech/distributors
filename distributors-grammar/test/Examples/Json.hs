@@ -99,7 +99,7 @@ jsonGrammar = rule "json" elementG
 
     -- Simplified: zero or more whitespace characters
     ws = rule "ws" $
-      skipManyP (token @Char ' ')
+      skipManyP (token ' ')
 
 -- | Example JSON values for testing
 jsonExamples :: [(Json, String)]

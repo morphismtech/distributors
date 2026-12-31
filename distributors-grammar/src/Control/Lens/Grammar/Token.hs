@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeFamilyDependencies #-}
 {- |
 Module      : Control.Lens.Grammar.Token
 Description : lexical tokens
@@ -30,6 +31,7 @@ import Data.Foldable
 import Data.Profunctor
 import Data.Monoid.Disjunctive
 import Data.Profunctor.Monoidal
+import Data.Proxy (Proxy (..))
 import Data.Set (Set)
 import qualified Data.Set as Set
 import GHC.Generics (Generic)
@@ -44,13 +46,21 @@ import qualified Text.ParserCombinators.ReadP as ReadP
 
 -- $setup
 -- >>> import Data.Monoid.Disjunctive
+-- >>> import Data.Proxy (Proxy)
+-- >>> import Data.Word (Word8)
 
-{- | `Categorized` provides a type family `Categorize`
+{- | `Categorized` provides an injective type family `Categorize`
 and a function to `categorize` tokens into disjoint categories.
+By default, all tokens of a type share a single category,
+@Proxy token@.
 
 >>> :kind! Categorize Char
 Categorize Char :: *
 = GeneralCategory
+
+>>> :kind! Categorize Word8
+Categorize Word8 :: *
+= Proxy Word8
 
 >>> categorize 'a'
 LowercaseLetter
@@ -60,11 +70,12 @@ A `Char`'s category is that of the version of Unicode which is
 -}
 class (Ord token, Ord (Categorize token), Enum (Categorize token))
   => Categorized token where
-  type Categorize token
-  type Categorize token = ()
+  type Categorize token = cat | cat -> token
+  type Categorize token = Proxy token
   categorize :: token -> Categorize token
-  default categorize :: Categorize token ~ () => token -> Categorize token
-  categorize _ = ()
+  default categorize
+    :: Categorize token ~ Proxy token => token -> Categorize token
+  categorize _ = Proxy
 instance Categorized Char where
   type Categorize Char = GeneralCategory
   categorize = generalCategory

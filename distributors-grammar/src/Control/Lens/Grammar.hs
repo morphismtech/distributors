@@ -501,7 +501,7 @@ diverge if the `CtxGrammar` they're run on is left-recursive.
 >>> parsecG (rule "foo" (fail "bar") >|< fail "baz") "abc"
 ParsecState {parsecLooked = False, parsecOffset = 0, parsecStream = "abc", parsecFailure = ParsecFailure {parsecExpect = TokenClass {oneOfTokens = fromList "", orTokenTests = fromList []}, parsecLabels = [Node {rootLabel = "foo", subForest = [Node {rootLabel = "bar", subForest = []}]},Node {rootLabel = "baz", subForest = []}]}, parsecResult = Nothing}
 
->>> parsecG (manyP (token 'a') >*< asIn @Char DecimalNumber) "aaab"
+>>> parsecG (manyP (token 'a') >*< asIn DecimalNumber) "aaab"
 ParsecState {parsecLooked = True, parsecOffset = 3, parsecStream = "b", parsecFailure = ParsecFailure {parsecExpect = TokenClass {oneOfTokens = fromList "a", orTokenTests = fromList [TokenTest {notOneOfTokens = fromList "", andCategoryTest = AsIn DecimalNumber}]}, parsecLabels = []}, parsecResult = Nothing}
 
 >>> unparsecG (tokens "abc") "abx" ""

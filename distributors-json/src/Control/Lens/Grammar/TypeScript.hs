@@ -474,17 +474,17 @@ It's a `RegGrammar`, since each token's spelling is a regular language.
 -}
 tsTokenGrammar :: RegGrammar Char TsToken
 tsTokenGrammar = orP
-  [ kindOf WhitespaceTrivia >? someP (oneOf @Char (" \t\f\v" :: String))
+  [ kindOf WhitespaceTrivia >? someP (oneOf (" \t\f\v" :: String))
   , kindOf NewLineTrivia >? orP
       [only "\n" >? terminal "\n", only "\r\n" >? terminal "\r\n"]
   , _Comment >? terminal "/" >* orP
-      [ _Left >? terminal "/" >* manyP (notOneOf @Char ("\r\n" :: String))
+      [ _Left >? terminal "/" >* manyP (notOneOf ("\r\n" :: String))
       , _Right >? blockComment
       ]
   , _Word >? identifierStart >:< manyP identifierPart
   , kindOf PrivateIdentifier >? terminal "#"
       >* (identifierStart >:< manyP identifierPart)
-  , _Number >? asIn @Char DecimalNumber >:< manyP numberPart
+  , _Number >? asIn DecimalNumber >:< manyP numberPart
   , kindOf StringLiteral >? orP
       [ terminal "\"" >* manyP (stringChar '"') *< terminal "\""
       , terminal "'" >* manyP (stringChar '\'') *< terminal "'"
@@ -506,41 +506,41 @@ tsTokenGrammar = orP
   ]
   where
     identifierPart = orP
-      [ identifierStart, asIn @Char DecimalNumber, asIn @Char NonSpacingMark
-      , asIn @Char SpacingCombiningMark, asIn @Char ConnectorPunctuation
+      [ identifierStart, asIn DecimalNumber, asIn NonSpacingMark
+      , asIn SpacingCombiningMark, asIn ConnectorPunctuation
       ]
     numberPart = orP
-      [ asIn @Char DecimalNumber, asIn @Char UppercaseLetter
-      , asIn @Char LowercaseLetter, oneOf @Char ("_." :: String)
+      [ asIn DecimalNumber, asIn UppercaseLetter
+      , asIn LowercaseLetter, oneOf ("_." :: String)
       ]
     -- @\*[^*]*\*+([^*/][^*]*\*+)*\/@, after its first @/@.
     blockComment = _BlockComment >? terminal "*"
-      >* manyP (notOneOf @Char ("*" :: String))
+      >* manyP (notOneOf ("*" :: String))
       >*< someP (token '*')
       >*< manyP
-        ( notOneOf @Char ("*/" :: String)
-          >*< manyP (notOneOf @Char ("*" :: String))
+        ( notOneOf ("*/" :: String)
+          >*< manyP (notOneOf ("*" :: String))
           >*< someP (token '*')
         )
       *< terminal "/"
 
 identifierStart :: RegGrammar Char Char
 identifierStart = orP
-  [ asIn @Char UppercaseLetter, asIn @Char LowercaseLetter
-  , asIn @Char TitlecaseLetter, asIn @Char ModifierLetter
-  , asIn @Char OtherLetter, asIn @Char LetterNumber
-  , oneOf @Char ("_$" :: String)
+  [ asIn UppercaseLetter, asIn LowercaseLetter
+  , asIn TitlecaseLetter, asIn ModifierLetter
+  , asIn OtherLetter, asIn LetterNumber
+  , oneOf ("_$" :: String)
   ]
 
 stringChar :: Char -> RegGrammar Char Char
 stringChar quote = orP
-  [ notOneOf @Char (quote : '\\' : ['\0' .. '\31'])
+  [ notOneOf (quote : '\\' : ['\0' .. '\31'])
   , terminal "\\" >* orP
-      [ oneOf @Char ("\"\\/'" :: String)
+      [ oneOf ("\"\\/'" :: String)
       , only '\b' >? terminal "b", only '\f' >? terminal "f"
       , only '\n' >? terminal "n", only '\r' >? terminal "r"
       , only '\t' >? terminal "t"
-      , terminal "u" >* (_HexCode >? replicateP 4 (oneOf @Char hexDigits))
+      , terminal "u" >* (_HexCode >? replicateP 4 (oneOf hexDigits))
       ]
   ]
   where
@@ -548,8 +548,8 @@ stringChar quote = orP
 
 templateChar :: RegGrammar Char Char
 templateChar = orP
-  [ notOneOf @Char ("`$\\" :: String)
-  , terminal "\\" >* oneOf @Char ("`$\\" :: String)
+  [ notOneOf ("`$\\" :: String)
+  , terminal "\\" >* oneOf ("`$\\" :: String)
   ]
 
 {- | Tokens, scanned from their characters without their trivia,
@@ -1439,7 +1439,7 @@ _Conditional = iso
 -- | Trivia, of whitespace & newlines, printed as some trivia.
 trivia :: (Lexical TsToken p, Alternator p) => [TsToken] -> p () ()
 trivia shown = dimap (const shown) (const ())
-  (manyP (asIn @TsToken WhitespaceTrivia >|< asIn @TsToken NewLineTrivia))
+  (manyP (asIn WhitespaceTrivia >|< asIn NewLineTrivia))
 
 space :: (Lexical TsToken p, Alternator p) => p () ()
 space = trivia [TsToken WhitespaceTrivia " "]
@@ -1462,4 +1462,4 @@ tokenOf before category after =
 -- | The text of a token of a category.
 textOf
   :: (Lexical TsToken p, Alternator p) => TsTokenCategory -> p Text Text
-textOf category = iso (TsToken category) tokenText >~ asIn @TsToken category
+textOf category = iso (TsToken category) tokenText >~ asIn category

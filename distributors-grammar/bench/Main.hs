@@ -81,7 +81,7 @@ cases wname g str a =
     unparsector = unparsecG g
 
 digitG :: RegGrammar Char Char
-digitG = asIn @Char DecimalNumber
+digitG = asIn DecimalNumber
 
 commaG :: RegGrammar Char ()
 commaG = terminal ","
