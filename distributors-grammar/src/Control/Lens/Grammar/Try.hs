@@ -22,6 +22,11 @@ t'Data.Profunctor.Grammar.Parsector.Parsector'.
 
 For non-predictive backends and static grammars, `try` is `id` by default.
 
+`Tried` isn't part of `Control.Lens.Grammar.Grammatical`
+or `Control.Lens.Grammar.CtxGrammatical`:
+a grammar which backtracks adds @forall x y. Tried (p x y)@
+to its constraints.
+
 `try` should be idempotent.
 
 > prop> try . try = try

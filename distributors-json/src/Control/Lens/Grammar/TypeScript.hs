@@ -697,7 +697,7 @@ _HexCode = prism'
 -- Syntax --
 
 -- | The interpreters of TypeScript's syntax.
-type TsGrammatical p = Grammatical TsToken p
+type TsGrammatical p = (Grammatical TsToken p, forall x y. Tried (p x y))
 
 {- | The declarations of a declaration file, of tokens, by the TypeScript
 compiler's syntax, printed one per line, indented within blocks, & with
@@ -717,7 +717,9 @@ Printing a file, of many tokens, is linear into a stream which grows
 at its end in constant time, like a `Data.Sequence.Seq`, rather than
 a list.
 -}
-tsGrammar :: Grammatical TsToken p => p [TsDeclaration] [TsDeclaration]
+tsGrammar
+  :: (Grammatical TsToken p, forall x y. Tried (p x y))
+  => p [TsDeclaration] [TsDeclaration]
 tsGrammar = manyP (declaration 0 *< newline)
 
 -- | A declaration, at a depth of indentation.

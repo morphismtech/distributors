@@ -230,15 +230,11 @@ type RegGrammatical token p =
   , Alternator p
   )
 
-{- | Context-free `Grammatical` grammars add three capabilities to
-`RegGrammatical` ones,
+{- | Context-free `Grammatical` grammars add two capabilities to
+`RegGrammatical` ones, coming from the `BackusNaurForm` interface:
 
 * `rule` abstraction,
-* general recursion,
-* and backtracking.
-
-The first two come from the `BackusNaurForm` interface,
-and backtracking with `try` comes from the `Tried` interface.
+* and general recursion.
 
 `Control.Lens.Grammar.saratiRegGrammar` and
 `Control.Lens.Grammar.saratiGrammar` are examples of context-free
@@ -411,7 +407,7 @@ A context-free grammar can be compiled into a t'Transducer' with
             `- ("char",3,4,"z")
 @
 
-If all `rule`s are non-recursive and `try` isn't used, then a `Grammatical`
+If all `rule`s are non-recursive, then a `Grammatical`
 grammar can be rewritten as `RegGrammatical`.
 Since Haskell permits general recursion, and `RegGrammatical` grammars are
 embedded in Haskell, you can define context-free grammars with them.
@@ -422,7 +418,6 @@ and generator support for `ruleRec`.
 type Grammatical token p =
   ( RegGrammatical token p
   , forall x y. BackusNaurForm (p x y)
-  , forall x y. Tried (p x y)
   )
 
 {- | For context-sensitivity,
@@ -533,7 +528,7 @@ Just (Heredoc "EOF" ["hi"])
 >>> [pr "" | pr <- printP heredocG (Heredoc "EOF" ["EOF"])] :: [String]
 []
 
-Finally, `CtxGrammatical` grammars support failure reporting and backtracking.
+Finally, `CtxGrammatical` grammars support failure reporting.
 This has no effect on `printP`, `parseP` or `unparseP`;
 but it affects `parsecP` and `unparsecP`.
 For context, an @LL@ grammar can be (un)parsed by an @LL@ parser.
@@ -542,8 +537,10 @@ and constructs leftmost derivations.
 An @LL(k)@ parser can look @k@ tokens ahead.
 t'Parsor' is an @LL(∞)@ parser.
 t'Parsector' is an @LL(1)@ parser.
-The backtracking `try` combinator
-restores full lookahead to t'Parsector'.
+The backtracking `try` combinator restores full lookahead to t'Parsector'.
+It isn't part of `Grammatical` or `CtxGrammatical`:
+a grammar which backtracks adds @forall x y. `Tried` (p x y)@
+to its constraints.
 Since both t'Parsor' & t'Parsector' are @LL@ parsers they
 diverge if the grammar they're run on is left-recursive.
 
@@ -555,6 +552,19 @@ ParsecState {parsecLooked = True, parsecOffset = 3, parsecStream = "b", parsecFa
 
 >>> unparsecP (tokens "abc") "abx" ""
 ParsecState {parsecLooked = True, parsecOffset = 2, parsecStream = "ab", parsecFailure = ParsecFailure {parsecExpect = TokenClass {oneOfTokens = fromList "c", orTokenTests = fromList []}, parsecLabels = []}, parsecResult = Nothing}
+
+Without `try`, t'Parsector' commits to the first alternative
+once it consumes a token, & `try` restores the second.
+
+>>> :{
+abOrAcG :: (Grammatical Char p, forall x y. Tried (p x y)) => p String String
+abOrAcG = try (tokens "ab") >|< tokens "ac"
+:}
+
+>>> parsecResult (parsecP (tokens "ab" >|< tokens "ac") "ac") :: Maybe String
+Nothing
+>>> parsecResult (parsecP abOrAcG "ac")
+Just "ac"
 
 Any `Applicative` or `Monad` parser backend can also be targeted via
 `runJoker` (for example `ReadP`, or Megaparsec via a small newtype wrapper):
