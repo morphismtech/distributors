@@ -288,8 +288,8 @@ instance Categorized token => Tokenized token (token -> Bool) where
   asIn = lmap categorize . (==)
   notAsIn = lmap categorize . (/=)
   tokenClass (TokenClass xs ts) x = Set.member x xs || any (passes x) ts
-instance Tokenized token (f token)
-  => Tokenized token (Joker f token token) where
+instance (a ~ token, b ~ token, Categorized token, Tokenized token (f token))
+  => Tokenized token (Joker f a b) where
     anyToken = Joker (anyToken @token)
     token = Joker . token @token
     oneOf = Joker . oneOf @token

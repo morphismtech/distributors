@@ -66,6 +66,9 @@ parseP (Parsor f) = f Nothing
 -- | Run the parser in reverse on a value and an input string;
 -- `snoc`ing tokens at the end of the string, from left to right,
 -- and returning the new string.
+-- Print to a string with a constant time `snoc`, like a
+-- @Data.Sequence.Seq@, since a list's `snoc` is linear,
+-- making printing to a `String` quadratic.
 unparseP :: Functor f => Parsor s f a b -> a -> s -> f s
 unparseP (Parsor f) a = fmap snd . f (Just a)
 
@@ -178,19 +181,19 @@ instance (Alternative m, Monad m) => ArrowChoice (Parsor s m) where
   left = left'
   right = right'
 instance
-  ( Categorized a, a ~ Item s, IsList s
-  , Cons s s a a, Snoc s s a a
+  ( a ~ token, b ~ token, Categorized token, token ~ Item s, IsList s
+  , Cons s s token token, Snoc s s token token
   , Filterable m, Alternative m, Monad m
-  ) => Tokenized a (Parsor s m a a) where
+  ) => Tokenized token (Parsor s m a b) where
     anyToken = Parsor $ maybe
       (maybe empty pure . uncons)
       (\a -> pure . (a,) . flip snoc a)
     tokenClass = satisfy . tokenClass
 instance
-  ( Categorized a, a ~ Item s, IsList s
-  , Cons s s a a, Snoc s s a a
+  ( a ~ (), b ~ (), Categorized token, token ~ Item s, IsList s
+  , Cons s s token token, Snoc s s token token
   , Filterable m, Alternative m, Monad m
-  ) => TerminalSymbol a (Parsor s m () ()) where
+  ) => TerminalSymbol token (Parsor s m a b) where
 instance
   ( Char ~ Item s, IsList s
   , Cons s s Char Char, Snoc s s Char Char
@@ -306,15 +309,15 @@ instance (Alternative f, Monad f) => ArrowChoice (Printor s f) where
   left = left'
   right = right'
 instance
-  ( Categorized a, a ~ Item s, IsList s, Cons s s a a
-  , Filterable m, Alternative m, Monad m
-  ) => Tokenized a (Printor s m a a) where
+  ( a ~ token, b ~ token, Categorized token, token ~ Item s, IsList s
+  , Cons s s token token, Filterable m, Alternative m, Monad m
+  ) => Tokenized token (Printor s m a b) where
   {-# SPECIALISE instance Tokenized Char (Printor String Maybe Char Char) #-}
   anyToken = Printor (\b -> pure (b, cons b))
   tokenClass test = Printor (\b ->
     if tokenClass test b then pure (b, cons b) else empty)
-instance (a ~ Item s, Cons s s a a, Applicative m)
-  => TerminalSymbol a (Printor s m () ()) where
+instance (a ~ (), b ~ (), token ~ Item s, Cons s s token token, Applicative m)
+  => TerminalSymbol token (Printor s m a b) where
     {-# SPECIALISE instance TerminalSymbol Char (Printor String Maybe () ()) #-}
     -- | Its tokens are printed together, rather than one at a time.
     terminal str = Printor (\_ -> pure ((), printed))

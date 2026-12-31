@@ -44,7 +44,7 @@ main = hspec $ do
 parseForestTests :: Spec
 parseForestTests = do
   it "returns the nested rule forest for a full parse" $ do
-    let (actualForest, actualRest) = parseForest (transducerG arithGrammar) "2*3+4;;;"
+    let (actualForest, actualRest) = parseForest (transducer (runGrammor arithGrammar)) "2*3+4;;;"
     actualForest `shouldBe`
       [ Node ("arith", 0, 5, "2*3+4")
           [ Node ("sum", 0, 5, "2*3+4")
@@ -66,70 +66,76 @@ parseForestTests = do
 tryRollbackTests :: Spec
 tryRollbackTests = do
   it "rolls back parse stream/offset on failed try" $ do
-    let actual = parsecG (try (tokens "ab")) "ax"
+    let actual = parsecP (try (tokens "ab")) "ax"
     parsecLooked actual `shouldBe` False
     parsecOffset actual `shouldBe` 0
     parsecStream actual `shouldBe` "ax"
     parsecResult actual `shouldBe` (Nothing :: Maybe String)
   it "rolls back unparse stream/offset on failed try" $ do
-    let actual = unparsecG (try (tokens "ab")) "ax" ""
+    let actual = unparsecP (try (tokens "ab")) "ax" ""
     parsecLooked actual `shouldBe` False
     parsecOffset actual `shouldBe` 0
     parsecStream actual `shouldBe` ""
     parsecResult actual `shouldBe` (Nothing :: Maybe String)
   it "is idempotent (try . try = try)" $ do
-    let g :: Grammar Char String
+    let g :: Grammatical Char p => p String String
         g = tokens "ab"
     for_ ["ab", "ax", ""] $ \s -> do
-      parsecG (try (try g)) s `shouldBe` parsecG (try g) s
-      unparsecG (try (try g)) s "" `shouldBe` unparsecG (try g) s ""
+      parsecP (try (try g)) s `shouldBe` parsecP (try g) s
+      unparsecP (try (try g)) s "" `shouldBe` unparsecP (try g) s ""
 
-testCfg :: (Show a, Eq a) => Bool -> [(a, String)] -> Grammar Char a -> Spec
+testCfg
+  :: (Show a, Eq a)
+  => Bool -> [(a, String)] -> (forall p. Grammatical Char p => p a a) -> Spec
 testCfg isLL1 examples grammar = do
   describe "examples" $ for_ examples $ \(expectedSyntax, expectedString) -> do
     testCtxGrammar isLL1 grammar (expectedSyntax, expectedString)
     it ("should match " <> expectedString <> " correctly") $ do
-      let actualMatch = expectedString =~ saratiG grammar
+      let actualMatch = expectedString =~ (runGrammor grammar :: Sarati)
       actualMatch `shouldBe` True
-  describe "transducerG" $ do
+  describe "transducer" $ do
     it "should generate the hundred shorted valid words in a language" $ do
-      generated <- generate (take 100 <$> languageSample (transducerG grammar))
+      generated <- generate (take 100 <$> languageSample (transducer (runGrammor grammar)))
       for_ generated $ \word -> do
-        let fullParses = [() | (_, "") <- parseG grammar word]
+        let fullParses = [() | (_, "") <- parseP grammar word]
         fullParses `shouldBe` [()]
 
-testCsg :: (Show a, Eq a) => Bool -> [(a, String)] -> CtxGrammar Char a -> Spec
+testCsg
+  :: (Show a, Eq a)
+  => Bool -> [(a, String)] -> (forall p. CtxGrammatical Char p => p a a) -> Spec
 testCsg isLL1 examples grammar =
   describe "examples" $ for_ examples $ testCtxGrammar isLL1 grammar
 
-testCtxGrammar :: (Show a, Eq a) => Bool -> CtxGrammar Char a -> (a, String) -> Spec
+testCtxGrammar
+  :: (Show a, Eq a)
+  => Bool -> (forall p. CtxGrammatical Char p => p a a) -> (a, String) -> Spec
 testCtxGrammar isLL1 grammar (expectedSyntax, expectedString) = do
-  it ("should parseG from " <> expectedString <> " correctly") $ do
-    let actualSyntax = [parsed | (parsed, "") <- parseG grammar expectedString]
+  it ("should parseP from " <> expectedString <> " correctly") $ do
+    let actualSyntax = [parsed | (parsed, "") <- parseP grammar expectedString]
     actualSyntax `shouldBe` [expectedSyntax]
-  it ("should unparseG to " <> expectedString <> " correctly") $ do
-    let actualString = unparseG grammar expectedSyntax ""
+  it ("should unparseP to " <> expectedString <> " correctly") $ do
+    let actualString = unparseP grammar expectedSyntax ""
     actualString `shouldBe` Just expectedString
-  it ("should printG to " <> expectedString <> " correctly") $ do
-    let actualString = ($ "") <$> printG grammar expectedSyntax
+  it ("should printP to " <> expectedString <> " correctly") $ do
+    let actualString = ($ "") <$> printP grammar expectedSyntax
     actualString `shouldBe` Just expectedString
   when isLL1 $ do
-    it ("should parsecG from " <> expectedString <> " correctly") $ do
-      let actualSyntax = parsecG grammar expectedString
+    it ("should parsecP from " <> expectedString <> " correctly") $ do
+      let actualSyntax = parsecP grammar expectedString
       let expectedLength = genericLength expectedString
       let actualLooked = parsecLooked actualSyntax
       let actualFailure  = parsecFailure  actualSyntax
       actualSyntax `shouldBe`
         (ParsecState actualLooked expectedLength "" actualFailure (Just expectedSyntax))
-    it ("should unparsecG to " <> expectedString <> " correctly") $ do
-      let actualString = unparsecG grammar expectedSyntax ""
+    it ("should unparsecP to " <> expectedString <> " correctly") $ do
+      let actualString = unparsecP grammar expectedSyntax ""
       let expectedLength = genericLength expectedString
       let actualLooked = parsecLooked actualString
       let actualFailure  = parsecFailure  actualString
       actualString `shouldBe`
         (ParsecState actualLooked expectedLength expectedString actualFailure (Just expectedSyntax))
     it ("should parse with megaparsec to " <> expectedString <> " correctly") $ do
-      let megaparsec = unwrapMega (monadG grammar)
+      let megaparsec = unwrapMega (runJoker grammar)
       let actualSyntax = M.parse megaparsec "<megaparsec>" expectedString
       actualSyntax `shouldBe` Right expectedSyntax
 

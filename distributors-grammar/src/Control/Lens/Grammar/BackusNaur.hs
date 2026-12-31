@@ -67,8 +67,8 @@ When @m a@ is a `BackusNaurForm` for a `MonadFail`
 
 > prop> fail label = rule label empty
 
-Both context-free `Control.Lens.Grammar.Grammar`s
-& `Control.Lens.Grammar.CtxGrammar`s
+Both context-free `Control.Lens.Grammar.Grammatical`
+& `Control.Lens.Grammar.CtxGrammatical` grammars
 support the `BackusNaurForm` interface.
 See Breitner, [Showcasing Applicative]
 (https://www.joachim-breitner.de/blog/710-Showcasing_Applicative),

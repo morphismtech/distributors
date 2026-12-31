@@ -32,7 +32,7 @@ makeNestedPrisms ''SemVer
 --   prerelease = identifier ("." identifier)*
 --   buildmetadata = identifier ("." identifier)*
 --   identifier = [0-9A-Za-z-]+
-semverGrammar :: RegGrammar Char SemVer
+semverGrammar :: RegGrammatical Char p => p SemVer SemVer
 semverGrammar = _SemVer
   >?  decGrammar
   >*< terminal "." >* decGrammar
@@ -47,7 +47,7 @@ semverGrammar = _SemVer
       >|< token '-'
 
 -- Context-sensitive SemVer to test qualified-do
-semverCtxGrammar :: CtxGrammar Char SemVer
+semverCtxGrammar :: CtxGrammatical Char p => p SemVer SemVer
 semverCtxGrammar = _SemVer >? P.do
   let
     identifiersG = sepWith "." (atLeast 1) (someP charG)

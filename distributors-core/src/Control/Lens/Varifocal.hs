@@ -275,7 +275,7 @@ bindVarifocal x k q = rmap pure
   (joinP (cloneVarifocal x q) P.>>= \t -> joinP (cloneVarifocal (k t) q))
 
 {- | Action of `AVarifocal` on `Monadic` `Alternator`s,
-like a @Control.Lens.Grammar.CtxGrammar@'s, by its t'Varifocus',
+like a @Control.Lens.Grammar.CtxGrammatical@ grammar's, by its t'Varifocus',
 whose choices & failures are the `Alternator`'s own,
 so that it backtracks as the `Alternator` does.
 

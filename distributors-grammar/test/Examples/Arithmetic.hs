@@ -16,7 +16,7 @@ data Arith
 
 makePrisms ''Arith
 
-arithGrammar :: Grammar Char Arith
+arithGrammar :: Grammatical Char p => p Arith Arith
 arithGrammar = ruleRec "arith" sumG
   where
     sumG arith = rule "sum" $

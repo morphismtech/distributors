@@ -13,7 +13,7 @@ with pattern bonding, to import qualified.
 >>> :set -XQualifiedDo
 >>> import qualified Data.Profunctor.Monadic.Do as P
 
-See "Control.Lens.Grammar#t:CtxGrammar" for
+See "Control.Lens.Grammar#t:CtxGrammatical" for
 an example of how to use qualified do-notation
 with pattern bonding.
 -}

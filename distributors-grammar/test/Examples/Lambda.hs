@@ -18,7 +18,7 @@ data Lambda
 makePrisms ''Lambda
 
 -- | Grammar for untyped lambda calculus
-lambdaGrammar :: Grammar Char Lambda
+lambdaGrammar :: Grammatical Char p => p Lambda Lambda
 lambdaGrammar = ruleRec "lambda" termG
   where
     -- Top level term: lambda abstraction or application

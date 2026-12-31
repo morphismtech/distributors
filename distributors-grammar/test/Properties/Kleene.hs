@@ -105,7 +105,7 @@ derivativePatterns =
 
 kleeneProperties :: Spec
 kleeneProperties = do
-  -- Small regular expressions, since `readG` backtracks exponentially.
+  -- Small regular expressions, since `ReadP` backtracks exponentially.
   describe "Read & Show, as of strings" $ modifyMaxSize (const 8) $ do
     prop "read . show = id for SaratiReg" $ \(x :: RegEx Char Void) ->
       let r = reparsed (SaratiReg x) in read (show r) === r
@@ -422,17 +422,17 @@ kleeneProperties = do
           ]
   describe "Sarati 1.0 conformance" $ do
     let
-      parsesFull :: Grammar Char a -> String -> [a]
-      parsesFull g s = [x | (x, "") <- parseG g s]
-      accepts :: Grammar Char a -> String -> Expectation
+      parsesFull :: Parsor String [] a a -> String -> [a]
+      parsesFull g s = [x | (x, "") <- parseP g s]
+      accepts :: Parsor String [] a a -> String -> Expectation
       accepts g s = length (parsesFull g s) `shouldBe` 1
-      rejects :: (Show a, Eq a) => Grammar Char a -> String -> Expectation
+      rejects :: (Show a, Eq a) => Parsor String [] a a -> String -> Expectation
       rejects g s = parsesFull g s `shouldBe` []
     it "self-hosts SaratiChar, SaratiReg, and Sarati grammars" $ do
       let
-        selfCfg = saratiG saratiGrammar
-        ccText = toList (saratiG saratiCharGrammar)
-        rgText = toList (saratiG saratiRegGrammar)
+        selfCfg = runGrammor saratiGrammar :: Sarati
+        ccText = toList (runGrammor saratiCharGrammar :: Sarati)
+        rgText = toList (runGrammor saratiRegGrammar :: Sarati)
         cfgText = toList selfCfg
       for_ [ccText, rgText, cfgText] $ \doc -> do
         (doc =~ selfCfg) `shouldBe` True
@@ -528,10 +528,10 @@ kleeneProperties = do
         accepts saratiGrammar s
   describe "Numeric grammars" $ do
     let
-      printFull :: RegGrammar Char a -> a -> Maybe String
-      printFull g x = ($ "") <$> printG g x
-      parsecFull :: RegGrammar Char a -> String -> Maybe a
-      parsecFull g s = case parsecG g s of
+      printFull :: Printor String Maybe a a -> a -> Maybe String
+      printFull g x = ($ "") <$> printP g x
+      parsecFull :: Parsector String a a -> String -> Maybe a
+      parsecFull g s = case parsecP g s of
         st | null (parsecStream st) -> parsecResult st
         _ -> Nothing
     prop "binGrammar round-trips and matches Numeric.showBin" $
@@ -540,19 +540,19 @@ kleeneProperties = do
         in printed === Just (Numeric.showBin n "")
           .&&. (printed >>= parsecFull binGrammar) === Just n
           .&&. (printed >>= \s -> parsecFull binGrammar ("00" <> s)) === Just n
-          .&&. parsecStream (unparsecG binGrammar n "") === Numeric.showBin n ""
+          .&&. parsecStream (unparsecP binGrammar n "") === Numeric.showBin n ""
     prop "octGrammar round-trips and matches Numeric.showOct" $
       \(NonNegative (n :: Integer)) ->
         let printed = printFull octGrammar n
         in printed === Just (Numeric.showOct n "")
           .&&. (printed >>= parsecFull octGrammar) === Just n
-          .&&. parsecStream (unparsecG octGrammar n "") === Numeric.showOct n ""
+          .&&. parsecStream (unparsecP octGrammar n "") === Numeric.showOct n ""
     prop "decGrammar round-trips and matches Numeric.showInt" $
       \(NonNegative (n :: Integer)) ->
         let printed = printFull decGrammar n
         in printed === Just (Numeric.showInt n "")
           .&&. (printed >>= parsecFull decGrammar) === Just n
-          .&&. parsecStream (unparsecG decGrammar n "") === Numeric.showInt n ""
+          .&&. parsecStream (unparsecP decGrammar n "") === Numeric.showInt n ""
     prop "hexGrammar round-trips (upper & lower) and matches Numeric.showHex" $
       \(NonNegative (n :: Integer)) ->
         let
@@ -561,24 +561,24 @@ kleeneProperties = do
         in printed === Just expected
           .&&. (printed >>= parsecFull hexGrammar) === Just n
           .&&. parsecFull hexGrammar (map toUpper expected) === Just n
-          .&&. parsecStream (unparsecG hexGrammar n "") === expected
+          .&&. parsecStream (unparsecP hexGrammar n "") === expected
     prop "signedGrammar decGrammar round-trips signed Integers" $
       \(n :: Integer) ->
         let
-          g :: RegGrammar Char Integer
+          g :: RegGrammatical Char p => p Integer Integer
           g = signedGrammar decGrammar
           printed = printFull g n
         in printed === Just (show n)
           .&&. (printed >>= parsecFull g) === Just n
-          .&&. parsecStream (unparsecG g n "") === show n
+          .&&. parsecStream (unparsecP g n "") === show n
     it "signedGrammar round-trips every Int8, & the least Int" $ do
       let
-        signed :: Integral a => RegGrammar Char a
+        signed :: (Integral a, RegGrammatical Char p) => p a a
         signed = signedGrammar decGrammar
       for_ [minBound .. maxBound :: Int8] $ \n -> do
         printFull signed n `shouldBe` Just (show n)
         parsecFull signed (show n) `shouldBe` Just n
-        parsecStream (unparsecG signed n "") `shouldBe` show n
+        parsecStream (unparsecP signed n "") `shouldBe` show n
       printFull signed (minBound :: Int) `shouldBe` Just (show (minBound :: Int))
       printFull (signedGrammar hexGrammar) (minBound :: Int8) `shouldBe` Just "-80"
     prop "floatGrammar round-trips non-negative finite Doubles" $
@@ -588,17 +588,17 @@ kleeneProperties = do
           expected = Numeric.showFloat (abs x) ""
         in printed === Just expected
           .&&. (printed >>= parsecFull floatGrammar) === Just x
-          .&&. parsecStream (unparsecG floatGrammar x "") === expected
+          .&&. parsecStream (unparsecP floatGrammar x "") === expected
     prop "signedGrammar floatGrammar round-trips finite Doubles" $
       \(x :: Double) -> not (isNaN x || isInfinite x) ==>
         let
-          g :: RegGrammar Char Double
+          g :: RegGrammatical Char p => p Double Double
           g = signedGrammar floatGrammar
           printed = printFull g x
         in (printed >>= parsecFull g) === Just x
     it "handles Numeric edge cases cleanly" $ do
       let
-        badBase :: RegGrammar Char Integer
+        badBase :: RegGrammatical Char p => p Integer Integer
         badBase = intAtBaseGrammar 1 (only 0 >? terminal "0")
       printFull (decGrammar @Integer) (-1) `shouldBe` Nothing
       printFull (binGrammar @Integer) (-1) `shouldBe` Nothing

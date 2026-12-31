@@ -65,7 +65,10 @@ parsecP p s = runParsector p id (ParsecState False 0 s mempty Nothing)
 an input stream, append tokens to @s@ left to right,
 returning a t'ParsecState' whose `parsecResult` is
 `Nothing` on failure or `Just` a successful output syntax value,
-in which case, `parsecStream` is the output stream. -}
+in which case, `parsecStream` is the output stream.
+Print to a stream with a constant time `snoc`, like a
+@Data.Sequence.Seq@, since a list's `snoc` is linear,
+making printing to a `String` quadratic. -}
 unparsecP
   :: Categorized (Item s)
   => Parsector s a b
@@ -175,9 +178,9 @@ deriving stock instance
 
 -- Parsector instances
 instance
-  ( Categorized token, Item s ~ token
+  ( a ~ token, b ~ token, Categorized token, Item s ~ token
   , Cons s s token token, Snoc s s token token
-  ) => Tokenized token (Parsector s token token) where
+  ) => Tokenized token (Parsector s a b) where
     {-# SPECIALISE instance Tokenized Char (Parsector String Char Char) #-}
     tokenClass test = Parsector (\callback query ->
       let
@@ -223,9 +226,9 @@ instance BackusNaurForm (Parsector s a b) where
         Just _ -> reply
   ruleRec name = rule name . fix
 instance
-  ( Categorized token, Item s ~ token
+  ( a ~ (), b ~ (), Categorized token, Item s ~ token
   , Cons s s token token, Snoc s s token token
-  ) => TerminalSymbol token (Parsector s () ()) where
+  ) => TerminalSymbol token (Parsector s a b) where
     {-# SPECIALISE instance TerminalSymbol Char (Parsector String () ()) #-}
     {- | Like @only str ?< tokens str@, checking its tokens in one loop,
     failing without consuming at the first token, and committed after.

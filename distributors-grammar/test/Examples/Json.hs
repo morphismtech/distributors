@@ -30,7 +30,7 @@ makePrisms ''Json
 -- breaks the cycle; a plain `rule` invocation forces its body, so
 -- every cyclic back-edge must instead use the `element` stub produced
 -- by the inner `ruleRec "element"` below.
-jsonGrammar :: Grammar Char Json
+jsonGrammar :: Grammatical Char p => p Json Json
 jsonGrammar = rule "json" elementG
   where
     elementG = ruleRec "element" $ \json ->

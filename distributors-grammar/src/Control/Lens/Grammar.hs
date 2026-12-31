@@ -16,27 +16,16 @@ module Control.Lens.Grammar
     SaratiChar (..)
   , saratiCharGrammar
     -- * Regular grammar
-  , RegGrammar
+  , RegGrammatical
   , Lexical
   , SaratiReg (..)
-  , saratiRegG
   , saratiRegGrammar
     -- * Context-free grammar
-  , Grammar
+  , Grammatical
   , Sarati (..)
-  , saratiG
   , saratiGrammar
-  , applicativeG
-  , transducerG
     -- * Context-sensitive grammar
-  , CtxGrammar
-  , printG
-  , parseG
-  , unparseG
-  , parsecG
-  , unparsecG
-  , readG
-  , monadG
+  , CtxGrammatical
     -- * Utility
   , putStringLn
     -- * Numeric
@@ -61,7 +50,6 @@ import Control.Lens.Grammar.RegEx
 import Control.Lens.Grammar.Token
 import Control.Lens.Grammar.Symbol
 import Control.Lens.Grammar.Try
-import Data.Bifunctor.Joker
 import Data.Char (chr, digitToInt, intToDigit, ord)
 import qualified Data.Map.Strict as Map
 import Data.Maybe hiding (mapMaybe)
@@ -101,6 +89,7 @@ import Control.Lens.Prismoid as X
 import Control.Lens.Varifocal as X
 import Control.Monad as X (MonadPlus (..))
 import Control.Monad.Fail as X (MonadFail (..))
+import Data.Bifunctor.Joker as X (Joker (..))
 import Data.Monoid.Disjunctive as X
 import Data.Profunctor.Distributor as X
 import Data.Profunctor.Monoidal.Cocartesian as X
@@ -157,11 +146,11 @@ _SemVer = iso
   (\(major, (minor, (patch, (preRelease, buildMetadata)))) -> SemVer {..})
 :}
 
-Now we can build a `RegGrammar` for @SemVer@ using the "idiom" style of
-`Applicative` parsing with a couple modifications.
+Now we can build a `RegGrammatical` grammar for @SemVer@ using the "idiom"
+style of `Applicative` parsing with a couple modifications.
 
 >>> :{
-semverGrammar :: RegGrammar Char SemVer
+semverGrammar :: RegGrammatical Char p => p SemVer SemVer
 semverGrammar = _SemVer
   >?  decGrammar
   >*< terminal "." >* decGrammar
@@ -209,37 +198,40 @@ because @_SemVer@ is an `Control.Lens.Iso.Iso`.
 | `optional` | `optionalP`   |
 +------------+---------------+
 
-You can generate a t'SaratiReg' from a `RegGrammar`
-with `Control.Lens.Grammar.saratiRegG`.
+You can generate a t'SaratiReg' from a `RegGrammatical` grammar
+with `runGrammor`. Since t'SaratiReg' has no `BackusNaurForm` instance,
+the type system prevents generating one from a context-free
+`Grammatical` grammar.
 
->>> putStringLn (saratiRegG semverGrammar)
+>>> putStringLn (runGrammor semverGrammar :: SaratiReg)
 [0123456789]+.[0123456789]+.[0123456789]+(-(-|\p{Lu}|\p{Ll}|\p{Nd})+(.(-|\p{Lu}|\p{Ll}|\p{Nd})+)*)?(\+(-|\p{Lu}|\p{Ll}|\p{Nd})+(.(-|\p{Lu}|\p{Ll}|\p{Nd})+)*)?
 
 You can also generate parsers and printers.
 
->>> [parsed | (parsed, "") <- parseG semverGrammar "2.1.5-rc.1+build.123"]
+>>> [parsed | (parsed, "") <- parseP semverGrammar "2.1.5-rc.1+build.123"]
 [SemVer {major = 2, minor = 1, patch = 5, preRelease = ["rc","1"], buildMetadata = ["build","123"]}]
 
 Parsing `uncons`es tokens left-to-right, from the beginning of a string.
 Unparsing, on the other hand, `snoc`s tokens left-to-right, to the end of a string.
 
->>> unparseG semverGrammar (SemVer 1 0 0 ["alpha"] []) "SemVer: " :: Maybe String
+>>> unparseP semverGrammar (SemVer 1 0 0 ["alpha"] []) "SemVer: " :: Maybe String
 Just "SemVer: 1.0.0-alpha"
 
 Printing, on the gripping hand, `cons`es tokens right-to-left, to the beginning of a string.
 
->>> ($ " is the SemVer.") <$> printG semverGrammar (SemVer 1 2 3 [] []) :: Maybe String
+>>> ($ " is the SemVer.") <$> printP semverGrammar (SemVer 1 2 3 [] []) :: Maybe String
 Just "1.2.3 is the SemVer."
 
 `Profunctor`ial combinators give us correct-by-construction invertible parsers.
-New `RegGrammar` generators can be defined with new instances of `Lexical` `Alternator`s.
+New `RegGrammatical` interpreters can be defined with new instances of `Lexical` `Alternator`s.
 -}
-type RegGrammar token a = forall p.
+type RegGrammatical token p =
   ( Lexical token p
   , Alternator p
-  ) => p a a
+  )
 
-{- | Context-free `Grammar`s add three capabilities to `RegGrammar`s,
+{- | Context-free `Grammatical` grammars add three capabilities to
+`RegGrammatical` ones,
 
 * `rule` abstraction,
 * general recursion,
@@ -250,7 +242,7 @@ and backtracking with `try` comes from the `Tried` interface.
 
 `Control.Lens.Grammar.saratiRegGrammar` and
 `Control.Lens.Grammar.saratiGrammar` are examples of context-free
-`Grammar`s. Regular expressions are a form of expression algebra.
+grammars. Regular expressions are a form of expression algebra.
 Let's see a similar but simpler example,
 the algebra of arithmetic expressions of natural numbers.
 
@@ -274,14 +266,14 @@ _Add = prism' (uncurry Add) (\case Add x y -> Just (x,y); _ -> Nothing)
 _Mul = prism' (uncurry Mul) (\case Mul x y -> Just (x,y); _ -> Nothing)
 :}
 
-Now we can build a `Grammar` for @Arith@
+Now we can build a `Grammatical` grammar for @Arith@
 by combining "idiom" style with named `rule`s,
 and tying the recursive loop
 (caused by parenthesization)
 with `ruleRec`.
 
 >>> :{
-arithGrammar :: Grammar Char Arith
+arithGrammar :: Grammatical Char p => p Arith Arith
 arithGrammar = ruleRec "arith" sumG
   where
     sumG arith = rule "sum" $
@@ -295,18 +287,18 @@ arithGrammar = ruleRec "arith" sumG
 
 We can generate grammar strings, printers and parsers from @arithGrammar@.
 
->>> putStringLn (saratiG arithGrammar)
+>>> putStringLn (runGrammor arithGrammar :: Sarati)
 \q{arith}
 {arith} = \q{sum}
 {factor} = \q{number}|\(\q{arith}\)
 {number} = [0123456789]+
 {product} = \q{factor}(\*\q{factor})*
 {sum} = \q{product}(\+\q{product})*
->>> [x | (x,"") <- parseG arithGrammar "1+2*3+4"]
+>>> [x | (x,"") <- parseP arithGrammar "1+2*3+4"]
 [Add (Add (Num 1) (Mul (Num 2) (Num 3))) (Num 4)]
->>> unparseG arithGrammar (Add (Num 1) (Mul (Num 2) (Num 3))) "" :: Maybe String
+>>> unparseP arithGrammar (Add (Num 1) (Mul (Num 2) (Num 3))) "" :: Maybe String
 Just "1+2*3"
->>> do pr <- printG arithGrammar (Num 69); pure (pr "") :: Maybe String
+>>> do pr <- printP arithGrammar (Num 69); pure (pr "") :: Maybe String
 Just "69"
 
 Operator tables with precedence, like @buildExpressionParser@'s,
@@ -334,7 +326,7 @@ _Exp = prism' (uncurry Exp) (\case Exp x y -> Just (x,y); _ -> Nothing)
 _Mul = prism' (uncurry Mul) (\case Mul x y -> Just (x,y); _ -> Nothing)
 _Add = prism' (uncurry Add) (\case Add x y -> Just (x,y); _ -> Nothing)
 _Sub = prism' (uncurry Sub) (\case Sub x y -> Just (x,y); _ -> Nothing)
-exprGrammar :: Grammar Char Expr
+exprGrammar :: Grammatical Char p => p Expr Expr
 exprGrammar = ruleRec "expr" $ \expr ->
   let atom = rule "atom" $ nat >|< terminal "(" >* expr *< terminal ")"
       nat  = rule "nat"  $ _Nat >? decGrammar
@@ -349,40 +341,89 @@ exprGrammar = ruleRec "expr" $ \expr ->
 The right-associative @^@ groups to the right, @-@ to the left, @*@
 binds tighter than @+@, and postfix @!@ binds tighter than @^@:
 
->>> [e | (e,"") <- parseG exprGrammar "2^3^2"]
+>>> [e | (e,"") <- parseP exprGrammar "2^3^2"]
 [Exp (Nat 2) (Exp (Nat 3) (Nat 2))]
->>> [e | (e,"") <- parseG exprGrammar "3-2-1"]
+>>> [e | (e,"") <- parseP exprGrammar "3-2-1"]
 [Sub (Sub (Nat 3) (Nat 2)) (Nat 1)]
->>> [e | (e,"") <- parseG exprGrammar "2*3+4"]
+>>> [e | (e,"") <- parseP exprGrammar "2*3+4"]
 [Add (Mul (Nat 2) (Nat 3)) (Nat 4)]
->>> [e | (e,"") <- parseG exprGrammar "2*(3+4)"]
+>>> [e | (e,"") <- parseP exprGrammar "2*(3+4)"]
 [Mul (Nat 2) (Add (Nat 3) (Nat 4))]
->>> [e | (e,"") <- parseG exprGrammar "3!"]
+>>> [e | (e,"") <- parseP exprGrammar "3!"]
 [Fac (Nat 3)]
->>> [e | (e,"") <- parseG exprGrammar "2^3!"]
+>>> [e | (e,"") <- parseP exprGrammar "2^3!"]
 [Exp (Nat 2) (Fac (Nat 3))]
 
 Being bidirectional, the same grammar prints:
 
->>> unparseG exprGrammar (Exp (Nat 2) (Exp (Nat 3) (Nat 2))) "" :: Maybe String
+>>> unparseP exprGrammar (Exp (Nat 2) (Exp (Nat 3) (Nat 2))) "" :: Maybe String
 Just "2^3^2"
->>> unparseG exprGrammar (Exp (Nat 2) (Fac (Nat 3))) "" :: Maybe String
+>>> unparseP exprGrammar (Exp (Nat 2) (Fac (Nat 3))) "" :: Maybe String
 Just "2^3!"
 
-If all `rule`s are non-recursive, then a `Grammar`
-can be rewritten as a `RegGrammar`.
-Since Haskell permits general recursion, and `RegGrammar`s are
+A context-free grammar can be compiled into a t'Transducer' with
+@transducer . runGrammor@, for `=~`, `expectNext`, `languageSample`,
+`parseForest` & `unreachableRules`.
+
+>>> let regexMachine = transducer (runGrammor saratiRegGrammar)
+>>> import Test.QuickCheck
+>>> let regexLang = languageSample @Char regexMachine
+>>> words100 <- generate (take 100 <$> regexLang)
+>>> quickCheck (property (all (=~ regexMachine) words100))
++++ OK, passed 100 tests.
+>>> import Control.Monad.State
+>>> import System.Random
+>>> let gen = mkStdGen 69
+>>> evalState (take 15 <$> regexLang) gen
+["","\776269","|","\450350\249908","\770923?","\1026934|","()","[]","\\^","\\r","|\199942","||","\888694\310055\919052","\561306\49903?","\94503\874056|"]
+
+>>> import Data.Tree (drawForest)
+
+@>>> let (forest, _) = parseForest regexMachine "xy|z" in putStr (drawForest (map (fmap show) forest))
+("rg",0,4,"xy|z")
+|
++- ("rg-seq",0,2,"xy")
+|  |
+|  +- ("rg-expr",0,1,"x")
+|  |  |
+|  |  `- ("rg-atom",0,1,"x")
+|  |     |
+|  |     `- ("class-atom",0,1,"x")
+|  |        |
+|  |        `- ("char",0,1,"x")
+|  |
+|  `- ("rg-expr",1,2,"y")
+|     |
+|     `- ("rg-atom",1,2,"y")
+|        |
+|        `- ("class-atom",1,2,"y")
+|           |
+|           `- ("char",1,2,"y")
+|
+`- ("rg-seq",3,4,"z")
+   |
+   `- ("rg-expr",3,4,"z")
+      |
+      `- ("rg-atom",3,4,"z")
+         |
+         `- ("class-atom",3,4,"z")
+            |
+            `- ("char",3,4,"z")
+@
+
+If all `rule`s are non-recursive and `try` isn't used, then a `Grammatical`
+grammar can be rewritten as `RegGrammatical`.
+Since Haskell permits general recursion, and `RegGrammatical` grammars are
 embedded in Haskell, you can define context-free grammars with them.
-But it's recommended to use `Grammar`s for `rule` abstraction
+But it's recommended to use `Grammatical` for `rule` abstraction
 and generator support for `ruleRec`.
 
 -}
-type Grammar token a = forall p.
-  ( Lexical token p
-  , Alternator p
+type Grammatical token p =
+  ( RegGrammatical token p
   , forall x y. BackusNaurForm (p x y)
   , forall x y. Tried (p x y)
-  ) => p a a
+  )
 
 {- | For context-sensitivity,
 the `Monadic` interface is used by importing "Data.Profunctor.Monadic.Do"
@@ -403,7 +444,7 @@ _LenVec = iso (\LenVec {..} -> (length, vector)) (\(length, vector) -> LenVec {.
 >>> :set -XQualifiedDo
 >>> import qualified Data.Profunctor.Monadic.Do as P
 >>> :{
-lenvecGrammar :: CtxGrammar Char LenVec
+lenvecGrammar :: CtxGrammatical Char p => p LenVec LenVec
 lenvecGrammar = _LenVec >? P.do
   let vectorG n = sepWith "," (exactly n) decGrammar
   len <- decGrammar          -- bonds to _LenVec
@@ -425,45 +466,46 @@ also gets bonded to the pattern,
 but being unscoped means it isn't added to the context.
 If all bound actions are unscoped,
 and filtration & failure handling aren't used,
-then a `CtxGrammar` can be rewritten as a `Grammar` since it is context-free.
-We can't generate a t'Sarati' from a `CtxGrammar` since the `rule`s
-aren't static, but dynamic and contextual.
+then a `CtxGrammatical` grammar can be rewritten as `Grammatical`
+since it is context-free.
+We can't generate a t'Sarati' from a `CtxGrammatical` grammar since the
+`rule`s aren't static, but dynamic and contextual.
 We can generate parsers and printers as expected.
 
->>> [vec | (vec, "") <- parseG lenvecGrammar "3;1,2,3"] :: [LenVec]
+>>> [vec | (vec, "") <- parseP lenvecGrammar "3;1,2,3"] :: [LenVec]
 [LenVec {length = 3, vector = [1,2,3]}]
->>> [vec | (vec, "") <- parseG lenvecGrammar "0;1,2,3"] :: [LenVec]
+>>> [vec | (vec, "") <- parseP lenvecGrammar "0;1,2,3"] :: [LenVec]
 []
->>> [pr "" | pr <- printG lenvecGrammar (LenVec 2 [6,7])] :: [String]
+>>> [pr "" | pr <- printP lenvecGrammar (LenVec 2 [6,7])] :: [String]
 ["2;6,7"]
->>> [pr "" | pr <- printG lenvecGrammar (LenVec 200 [100])] :: [String]
+>>> [pr "" | pr <- printP lenvecGrammar (LenVec 200 [100])] :: [String]
 []
 
 In addition to context-sensitivity via `Monadic` combinators,
-`CtxGrammar`s add unrestricted filtration to `Grammar`s.
+`CtxGrammatical` adds unrestricted filtration to `Grammatical`.
 The `satisfy` combinator is an unrestricted token filter.
 And the `satisfied` pattern is used together with the `Choice` &
 `Data.Profunctor.Cochoice` applicator `>?<` for unrestricted filtration.
 
 >>> :{
-palindromeG :: CtxGrammar Char String
+palindromeG :: CtxGrammatical Char p => p String String
 palindromeG = rule "palindrome" $
   satisfied (\wrd -> reverse wrd == wrd) >?< manyP (anyToken @Char)
 :}
 
->>> [pal | word <- ["racecar", "word"], (pal, "") <- parseG palindromeG word]
+>>> [pal | word <- ["racecar", "word"], (pal, "") <- parseP palindromeG word]
 ["racecar"]
 
-Since `CtxGrammar`s are embedded in Haskell,
+Since `CtxGrammatical` grammars are embedded in Haskell,
 permitting computable predicates,
 and `Filtrator` has a default definition for `Monadic` `Alternator`s,
-the context-sensitivity of `CtxGrammar` implies
+the context-sensitivity of `CtxGrammatical` implies
 unrestricted filtration of grammars by computable predicates,
 which can recognize the larger class of recursively enumerable languages.
 
 Context-sensitivity can also be optical. A `Varifocal` is an optic
 whose shape depends on the foci it builds, as no `Bifocal` can,
-applied in a `CtxGrammar` by `contextually`,
+applied in a `CtxGrammatical` grammar by `contextually`,
 or on a `MonadicTrans` profunctor, by `contextuallyT`.
 A [heredoc](https://en.wikipedia.org/wiki/Here_document)'s lines are its foci,
 its tag, its body, & its tag again, `delimitBy` by the first line
@@ -471,7 +513,7 @@ equal to the opening tag, a language which isn't context-free.
 
 >>> :{
 data Heredoc = Heredoc String [String] deriving (Eq, Show)
-heredocG :: CtxGrammar Char Heredoc
+heredocG :: CtxGrammatical Char p => p Heredoc Heredoc
 heredocG = lined >~ terminal "<<" >* contextually (delimitBy (==)) lineG
   where
     lineG = manyP (notOneOf "\n") *< terminal "\n"
@@ -482,20 +524,18 @@ heredocG = lined >~ terminal "<<" >* contextually (delimitBy (==)) lineG
         [] -> Heredoc "" [])
 :}
 
->>> [pr "" | pr <- printG heredocG (Heredoc "EOF" ["hi"])] :: [String]
+>>> [pr "" | pr <- printP heredocG (Heredoc "EOF" ["hi"])] :: [String]
 ["<<EOF\nhi\nEOF\n"]
->>> [h | (h, "") <- parseG heredocG "<<EOF\nhi\nEOF\n"]
+>>> [h | (h, "") <- parseP heredocG "<<EOF\nhi\nEOF\n"]
 [Heredoc "EOF" ["hi"]]
->>> parsecResult (parsecG heredocG "<<EOF\nhi\nEOF\n")
+>>> parsecResult (parsecP heredocG "<<EOF\nhi\nEOF\n")
 Just (Heredoc "EOF" ["hi"])
->>> [pr "" | pr <- printG heredocG (Heredoc "EOF" ["EOF"])] :: [String]
+>>> [pr "" | pr <- printP heredocG (Heredoc "EOF" ["EOF"])] :: [String]
 []
 
-Finally, `CtxGrammar`s support failure reporting and backtracking.
-This has no effect on `Control.Lens.Grammar.printG`,
-`Control.Lens.Grammar.parseG` or `Control.Lens.Grammar.unparseG`;
-but it affects `Control.Lens.Grammar.parsecG`
-and `Control.Lens.Grammar.unparsecG`.
+Finally, `CtxGrammatical` grammars support failure reporting and backtracking.
+This has no effect on `printP`, `parseP` or `unparseP`;
+but it affects `parsecP` and `unparsecP`.
 For context, an @LL@ grammar can be (un)parsed by an @LL@ parser.
 An @LL@ parser (un)parses from left to right,
 and constructs leftmost derivations.
@@ -505,27 +545,60 @@ t'Parsector' is an @LL(1)@ parser.
 The backtracking `try` combinator
 restores full lookahead to t'Parsector'.
 Since both t'Parsor' & t'Parsector' are @LL@ parsers they
-diverge if the `CtxGrammar` they're run on is left-recursive.
+diverge if the grammar they're run on is left-recursive.
 
->>> parsecG (rule "foo" (fail "bar") >|< fail "baz") "abc"
+>>> parsecP (rule "foo" (fail "bar") >|< fail "baz") "abc"
 ParsecState {parsecLooked = False, parsecOffset = 0, parsecStream = "abc", parsecFailure = ParsecFailure {parsecExpect = TokenClass {oneOfTokens = fromList "", orTokenTests = fromList []}, parsecLabels = [Node {rootLabel = "foo", subForest = [Node {rootLabel = "bar", subForest = []}]},Node {rootLabel = "baz", subForest = []}]}, parsecResult = Nothing}
 
->>> parsecG (manyP (token 'a') >*< asIn DecimalNumber) "aaab"
+>>> parsecP (manyP (token 'a') >*< asIn DecimalNumber) "aaab"
 ParsecState {parsecLooked = True, parsecOffset = 3, parsecStream = "b", parsecFailure = ParsecFailure {parsecExpect = TokenClass {oneOfTokens = fromList "a", orTokenTests = fromList [TokenTest {notOneOfTokens = fromList "", andCategoryTest = AsIn DecimalNumber}]}, parsecLabels = []}, parsecResult = Nothing}
 
->>> unparsecG (tokens "abc") "abx" ""
+>>> unparsecP (tokens "abc") "abx" ""
 ParsecState {parsecLooked = True, parsecOffset = 2, parsecStream = "ab", parsecFailure = ParsecFailure {parsecExpect = TokenClass {oneOfTokens = fromList "c", orTokenTests = fromList []}, parsecLabels = []}, parsecResult = Nothing}
 
+Any `Applicative` or `Monad` parser backend can also be targeted via
+`runJoker` (for example `ReadP`, or Megaparsec via a small newtype wrapper):
+
+@
+import qualified Text.Megaparsec as M
+import qualified Text.Megaparsec.Char as M
+import Control.Lens.Grammar
+
+newtype WrapMega a = WrapMega {unwrapMega :: M.Parsec String String a}
+  deriving newtype
+    ( Functor, Applicative, Alternative
+    , Monad, MonadPlus, MonadFail
+    )
+instance TerminalSymbol Char (WrapMega ()) where
+  terminal str = WrapMega (M.chunk str *> pure ())
+instance Tokenized Char (WrapMega Char) where
+  anyToken = WrapMega M.anySingle
+  token = WrapMega . M.single
+  oneOf = WrapMega . M.oneOf
+  notOneOf = WrapMega . M.noneOf
+  asIn cat = WrapMega $ M.label ("in category " ++ show cat) (M.satisfy (asIn cat))
+  notAsIn cat = WrapMega $ M.label ("not in category " ++ show cat) (M.satisfy (notAsIn cat))
+  tokenClass cls = WrapMega $ M.label (show cls) (M.satisfy (tokenClass cls))
+instance BackusNaurForm (WrapMega a) where
+  rule lbl (WrapMega p) = WrapMega (M.label lbl p)
+  ruleRec lbl = rule lbl . fix
+instance Filterable WrapMega where
+  catMaybes m = m >>= maybe (fail "unrestricted filtration") pure
+instance Tried (WrapMega a) where
+  try (WrapMega p) = WrapMega (M.try p)
+
+megaparsecP
+  :: Joker WrapMega a a
+  -> M.Parsec String String a
+megaparsecP = unwrapMega . runJoker
+@
 -}
-type CtxGrammar token a = forall p.
-  ( Lexical token p
-  , Alternator p
+type CtxGrammatical token p =
+  ( Grammatical token p
   , Filtrator p
   , forall x. MonadFail (p x)
   , forall x. MonadPlus (p x)
-  , forall x y. BackusNaurForm (p x y)
-  , forall x y. Tried (p x y)
-  ) => p a a
+  )
 
 {- |
 `Lexical` combinators include `terminal` symbols
@@ -579,10 +652,10 @@ ab|c
 >>> rex
 "ab|c"
 
-t'SaratiReg's can be generated from `RegGrammar`s
-with `Control.Lens.Grammar.saratiRegG`.
+t'SaratiReg's can be generated from `RegGrammatical` grammars
+with `runGrammor`.
 
->>> saratiRegG (terminal "a" >* terminal "b" >|< terminal "c")
+>>> runGrammor (terminal "a" >* terminal "b" >|< terminal "c") :: SaratiReg
 "ab|c"
 
 t'SaratiReg's are stored as an algebraic datatype, `RegEx` @Char@ @Void@.
@@ -601,8 +674,8 @@ True
 >>> "xyz" =~ rex
 False
 
-Like `RegGrammar`s, t'SaratiReg's can use all the `Lexical` combinators.
-Unlike `RegGrammar`s, instead of using `Monoidal` and `Alternator` combinators,
+Like `RegGrammatical` grammars, t'SaratiReg's can use all the `Lexical` combinators.
+Unlike `RegGrammatical` grammars, instead of using `Monoidal` and `Alternator` combinators,
 t'SaratiReg's use `Monoid` and `KleeneStarAlgebra` combinators.
 
 >>> terminal "a" <> terminal "b" >|< terminal "c" :: SaratiReg
@@ -706,11 +779,11 @@ foo|bar
 >>> :type toList bnf
 toList bnf :: [Char]
 
-t'Sarati' grammars can be generated from context-free `Grammar`s
-with `Control.Lens.Grammar.saratiG`.
+t'Sarati' grammars can be generated from context-free `Grammatical` grammars
+with `runGrammor`.
 
->>> :type saratiG saratiGrammar
-saratiG saratiGrammar :: Sarati
+>>> :type runGrammor @Sarati saratiGrammar
+runGrammor @Sarati saratiGrammar :: Sarati
 
 Like t'SaratiReg's, t'Sarati' can be constructed using
 `Lexical`, `Monoid` and `KleeneStarAlgebra` combinators.
@@ -741,9 +814,9 @@ makeNestedPrisms ''SaratiChar
 makeNestedPrisms ''SaratiReg
 makeNestedPrisms ''Sarati
 
-{- | `saratiCharGrammar` is a `Grammar` for t'SaratiChar' character classes.
+{- | `saratiCharGrammar` is a `Grammatical` grammar for t'SaratiChar' character classes.
 
->>> putStringLn (saratiG saratiCharGrammar)
+>>> putStringLn (runGrammor saratiCharGrammar :: Sarati)
 \q{cc}
 {cat} = Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
 {cc} = \q{class-atom}(\|\q{class-atom})*
@@ -756,7 +829,7 @@ makeNestedPrisms ''Sarati
 {hex-code} = 0+\q{hex-nz}?|\q{hex-nz}
 {hex-nz} = 1(0\q{hex}{0,4}|[123456789ABCDEFabcdef]\q{hex}{0,3})?|[23456789ABCDEFabcdef]\q{hex}{0,4}
 -}
-saratiCharGrammar :: Grammar Char SaratiChar
+saratiCharGrammar :: Grammatical Char p => p SaratiChar SaratiChar
 saratiCharGrammar = rule "cc" $
   _SaratiChar . iso classPieces (foldr1 (>|<))
     >~ sepWith "|" (atLeast 1) classG
@@ -770,7 +843,7 @@ classPieces (TokenClass xs tests)
       <> [ TokenClass Set.empty (Set.singleton test)
          | test <- Set.toList tests ]
 
-classG :: Grammar Char (TokenClass Char)
+classG :: Grammatical Char p => p (TokenClass Char) (TokenClass Char)
 classG = rule "class-atom" $ orP
   [ listedOnly >? classOneOfG
   , testOnly >? classNotOneOfG
@@ -803,7 +876,7 @@ classG = rule "class-atom" $ orP
           optionP (_NotAsIn . _Empty) classCatG *< terminal "]"
       ]
 
-categoryG :: Grammar Char GeneralCategory
+categoryG :: Grammatical Char p => p GeneralCategory GeneralCategory
 categoryG = rule "cat" $ orP
   [ _UppercaseLetter >? terminal "Lu"
   , _LowercaseLetter >? terminal "Ll"
@@ -847,7 +920,7 @@ data Quant
 maxCount :: Int
 maxCount = 1000
 
-quantifierG :: Grammar Char Quant
+quantifierG :: Grammatical Char p => p Quant Quant
 quantifierG = rule "quantifier" $ orP
   [ qOpt >? terminal "?"
   , qStar >? terminal "*"
@@ -938,12 +1011,12 @@ applyQuant (rex, mq) = case mq of
   Just QPlus -> plusK rex
   Just (QBounds lo hi) -> quantK lo hi rex
 
-{- | `saratiRegGrammar` is a context-free `Grammar` for t'SaratiReg's.
-It can't be a `RegGrammar`, since t'SaratiReg's include parenthesization.
+{- | `saratiRegGrammar` is a context-free `Grammatical` grammar for t'SaratiReg's.
+It can't be `RegGrammatical`, since t'SaratiReg's include parenthesization.
 But [balanceBy parentheses](https://en.wikipedia.org/wiki/Dyck_language)
 are a context-free language.
 
->>> putStringLn (saratiG saratiRegGrammar)
+>>> putStringLn (runGrammor saratiRegGrammar :: Sarati)
 \q{rg}
 {cat} = Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
 {char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Zl|Zp|Cc|Cf|Cs}]|\\\q{char-escape}
@@ -962,7 +1035,7 @@ are a context-free language.
 {rg-expr} = \q{rg-atom}\q{quantifier}?
 {rg-seq} = \q{rg-expr}*
 -}
-saratiRegGrammar :: Grammar Char SaratiReg
+saratiRegGrammar :: Grammatical Char p => p SaratiReg SaratiReg
 saratiRegGrammar = _SaratiReg >~ ruleRec "rg" (\rg ->
   let
     altG = iso alternativesOf (foldr1 (>|<))
@@ -976,7 +1049,7 @@ saratiRegGrammar = _SaratiReg >~ ruleRec "rg" (\rg ->
       ]
   in altG)
 
-cfgExprG :: Grammar Char (RegEx Char String)
+cfgExprG :: Grammatical Char p => p (RegEx Char String) (RegEx Char String)
 cfgExprG = ruleRec "cfg-rhs" (\rhs ->
   let
     altG = iso alternativesOf (foldr1 (>|<))
@@ -991,11 +1064,11 @@ cfgExprG = ruleRec "cfg-rhs" (\rhs ->
       ]
   in altG)
 
-nonterminalG :: Grammar Char String
+nonterminalG :: Grammatical Char p => p String String
 nonterminalG = rule "rule-name" $
   terminal "{" >* manyP charG *< terminal "}"
 
-charG :: Grammar Char Char
+charG :: Grammatical Char p => p Char Char
 charG = rule "char" $
   tokenClass
     ( notOneOf charsReserved
@@ -1042,10 +1115,10 @@ charG = rule "char" $
       (\c -> if c /= '\NUL' then Just (showHex (ord c) "") else Nothing)
 
 {- |
-`saratiGrammar` is a context-free `Grammar` for t'Sarati' grammars.
+`saratiGrammar` is a context-free `Grammatical` grammar for t'Sarati' grammars.
 That means that it can generate a self-hosted definition.
 
->>> putStringLn (saratiG saratiGrammar)
+>>> putStringLn (runGrammor saratiGrammar :: Sarati)
 \q{cfg}
 {cat} = Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
 {cfg} = \q{cfg-rhs}(\n\q{rule-def})*\n?
@@ -1067,252 +1140,13 @@ That means that it can generate a self-hosted definition.
 {rule-def} = \q{rule-name} = \q{cfg-rhs}
 {rule-name} = \{\q{char}*\}
 -}
-saratiGrammar :: Grammar Char Sarati
+saratiGrammar :: Grammatical Char p => p Sarati Sarati
 saratiGrammar = rule "cfg" $ _Sarati . _Bnf >~
   cfgExprG >*<
     (iso Map.toAscList (Map.fromListWith (flip (>|<))) >~ manyP
       (terminal "\n" >* rule "rule-def"
         (nonterminalG *< terminal " = " >*< cfgExprG)))
   *< mapPrismoid skippedOptional (terminal "\n")
-
-
-{- | `saratiRegG` generates a t'SaratiReg' from a regular grammar.
-Since context-free `Grammar`s and `CtxGrammar`s aren't necessarily regular,
-the type system will prevent `saratiRegG` from being applied to them.
--}
-saratiRegG :: RegGrammar Char a -> SaratiReg
-saratiRegG rex = runGrammor rex
-
-{- | `saratiG` generates a t'Sarati' grammar from a context-free `Grammar`.
-Since `CtxGrammar`s aren't context-free,
-the type system will prevent `saratiG` from being applied to a `CtxGrammar`.
-It can apply to a `RegGrammar`.
--}
-saratiG :: Grammar Char a -> Sarati
-saratiG bnf = runGrammor bnf
-
-{- | Compile a `Grammar` into a t'Transducer'.
-
->>> let regexMachine = transducerG @Char saratiRegGrammar
-
-A transducer is a form of finite state machine,
-usable as an intermediary for further generators like
-`=~`, `expectNext`, `languageSample`, `parseForest` & `unreachableRules`.
-
->>> import Test.QuickCheck
->>> let regexLang = languageSample @Char regexMachine
->>> words100 <- generate (take 100 <$> regexLang)
->>> quickCheck (property (all (=~ regexMachine) words100))
-+++ OK, passed 100 tests.
->>> import Control.Monad.State
->>> import System.Random
->>> let gen = mkStdGen 69
->>> evalState (take 15 <$> regexLang) gen
-["","\776269","|","\450350\249908","\770923?","\1026934|","()","[]","\\^","\\r","|\199942","||","\888694\310055\919052","\561306\49903?","\94503\874056|"]
-
->>> import Data.Tree (drawForest)
-
-@>>> let (forest, _) = parseForest regexMachine "xy|z" in putStr (drawForest (map (fmap show) forest))
-("rg",0,4,"xy|z")
-|
-+- ("rg-seq",0,2,"xy")
-|  |
-|  +- ("rg-expr",0,1,"x")
-|  |  |
-|  |  `- ("rg-atom",0,1,"x")
-|  |     |
-|  |     `- ("class-atom",0,1,"x")
-|  |        |
-|  |        `- ("char",0,1,"x")
-|  |
-|  `- ("rg-expr",1,2,"y")
-|     |
-|     `- ("rg-atom",1,2,"y")
-|        |
-|        `- ("class-atom",1,2,"y")
-|           |
-|           `- ("char",1,2,"y")
-|
-`- ("rg-seq",3,4,"z")
-   |
-   `- ("rg-expr",3,4,"z")
-      |
-      `- ("rg-atom",3,4,"z")
-         |
-         `- ("class-atom",3,4,"z")
-            |
-            `- ("char",3,4,"z")
-@
-
--}
-transducerG :: Categorized token => Grammar token a -> Transducer token
-transducerG bnf = transducer (runGrammor bnf)
-
-{- | `printG` generates a printer from a `CtxGrammar`.
-Since both `RegGrammar`s and context-free `Grammar`s are `CtxGrammar`s,
-the type system will allow `printG` to be applied to them.
-Running the printer on a syntax value returns a function
-that `cons`es tokens at the beginning of an input string,
-from right to left.
--}
-printG
-  :: Cons string string token token
-  => (IsList string, Item string ~ token, Categorized token)
-  => (Alternative m, Monad m, Filterable m)
-  => CtxGrammar token a
-  -> a {- ^ syntax -}
-  -> m (string -> string)
-printG printor = printP printor
-
-{- | `parseG` generates a parser from a @LL(∞)@ `CtxGrammar`.
-Since both `RegGrammar`s and context-free `Grammar`s are `CtxGrammar`s,
-the type system will allow `parseG` to be applied to them.
-Running the parser on an input string value `uncons`es
-tokens from the beginning of an input string from left to right,
-returning a syntax value and the remaining output string.
--}
-parseG
-  :: (Cons string string token token, Snoc string string token token)
-  => (IsList string, Item string ~ token, Categorized token)
-  => (Alternative m, Monad m, Filterable m)
-  => CtxGrammar token a
-  -> string {- ^ input -}
-  -> m (a, string)
-parseG parsor = parseP parsor
-
-{- | `unparseG` generates a printer from a @LL(∞)@ `CtxGrammar`.
-Since both `RegGrammar`s and context-free `Grammar`s are `CtxGrammar`s,
-the type system will allow `unparseG` to be applied to them.
-Running the printer on a syntax value and an input string
-`snoc`s tokens at the end of the string, from left to right,
-returning the output string.
-Print to a string with a constant time `snoc`, like a
-@Data.Sequence.Seq@, since a list's `snoc` is linear,
-making printing to a `String` quadratic.
--}
-unparseG
-  :: (Cons string string token token, Snoc string string token token)
-  => (IsList string, Item string ~ token, Categorized token)
-  => (Alternative m, Monad m, Filterable m)
-  => CtxGrammar token a
-  -> a {- ^ syntax -}
-  -> string {- ^ input -}
-  -> m string
-unparseG parsor = unparseP parsor
-
-{- | `parsecG` generates a parser from a @LL(1)@ `CtxGrammar`,
-with `try` for restoring full @LL(∞)@ lookahead.
-Since both `RegGrammar`s and context-free `Grammar`s are `CtxGrammar`s,
-the type system will allow `parsecG` to be applied to them.
-Running the parser on an input string value `uncons`es
-tokens from the beginning of an input string from left to right,
-returning `parsecResult` as `Nothing` on failure or `Just`
-an output syntax value, with parse failure stored in `parsecFailure`,
-and a remaining output `parsecStream`.
--}
-parsecG
-  :: (Cons string string token token, Snoc string string token token)
-  => (Item string ~ token, Categorized token)
-  => CtxGrammar token a
-  -> string {- ^ input -}
-  -> ParsecState string a
-parsecG parsector = parsecP parsector
-
-{- | `unparsecG` generates a printer from a @LL(1)@ `CtxGrammar`,
-with `try` for restoring full @LL(∞)@ lookahead.
-Since both `RegGrammar`s and context-free `Grammar`s are `CtxGrammar`s,
-the type system will allow `unparsecG` to be applied to them.
-Running the printer on a syntax value and an input string
-`snoc`s tokens at the end of the string, from left to right,
-returning `parsecResult` as `Nothing` on failure or `Just`
-the input syntax value, with print success stored in `parsecStream`.
-Print to a string with a constant time `snoc`, like a
-@Data.Sequence.Seq@, since a list's `snoc` is linear,
-making printing to a `String` quadratic.
--}
-unparsecG
-  :: (Cons string string token token, Snoc string string token token)
-  => (Item string ~ token, Categorized token)
-  => CtxGrammar token a
-  -> a {- ^ syntax -}
-  -> string {- ^ input -}
-  -> ParsecState string a
-unparsecG parsector = unparsecP parsector
-
-{- | Generate any `Applicative` parser backend
-from a `Grammar` with `applicativeG`.
-It works the same way as `monadG`,
-for parsers without `Monad` instances.
-That permits backends to use algorithms
-that can only parse context-free `Grammar`s.
--}
-applicativeG
-  :: ( Alternative f
-     , Tokenized token (f token)
-     , TerminalSymbol token (f ())
-     , forall x. BackusNaurForm (f x)
-     , forall x. Tried (f x)
-     )
-  => Grammar token a -- ^ context-free grammar
-  -> f a
-applicativeG joker = runJoker joker
-
-{- | Generate a `ReadP` backend from a `CtxGrammar` `Char`. -}
-readG :: CtxGrammar Char a -> ReadP a
-readG joker = monadG joker
-
-{- | Generate any parser `Monad` backend
-from a `CtxGrammar` with `monadG`.
-Let's see how to do this without orphan instances,
-using the Megaparsec library.
-
-@
-import qualified Text.Megaparsec as M
-import qualified Text.Megaparsec.Char as M
-import Control.Lens.Grammar
-
-newtype WrapMega a = WrapMega {unwrapMega :: M.Parsec String String a}
-  deriving newtype
-    ( Functor, Applicative, Alternative
-    , Monad, MonadPlus, MonadFail
-    )
-instance TerminalSymbol Char (WrapMega ()) where
-  terminal str = WrapMega (M.chunk str *> pure ())
-instance Tokenized Char (WrapMega Char) where
-  anyToken = WrapMega M.anySingle
-  token = WrapMega . M.single
-  oneOf = WrapMega . M.oneOf
-  notOneOf = WrapMega . M.noneOf
-  asIn cat = WrapMega $ M.label ("in category " ++ show cat) (M.satisfy (asIn cat))
-  notAsIn cat = WrapMega $ M.label ("not in category " ++ show cat) (M.satisfy (notAsIn cat))
-  tokenClass cls = WrapMega $ M.label (show cls) (M.satisfy (tokenClass cls))
-instance BackusNaurForm (WrapMega a) where
-  rule lbl (WrapMega p) = WrapMega (M.label lbl p)
-  ruleRec lbl = rule lbl . fix
-instance Filterable WrapMega where
-  catMaybes m = m >>= maybe (fail "unrestricted filtration") pure
-instance Tried (WrapMega a) where
-  try (WrapMega p) = WrapMega (M.try p)
-
-megaparsecG
-  :: CtxGrammar Char a
-  -> M.Parsec String String a
-megaparsecG gram = unwrapMega (monadG gram)
-@
-
--}
-monadG
-  :: ( MonadFail m
-     , MonadPlus m
-     , Filterable m
-     , Tokenized token (m token)
-     , TerminalSymbol token (m ())
-     , forall x. BackusNaurForm (m x)
-     , forall x. Tried (m x)
-     )
-  => CtxGrammar token a -- ^ context-sensitive grammar
-  -> m a
-monadG joker = runJoker joker
 
 {- | `putStringLn` is a utility that generalizes `putStrLn`
 to string-like interfaces such as t'SaratiChar', t'SaratiReg' and t'Sarati'.
@@ -1323,30 +1157,30 @@ putStringLn = putStrLn . toList
 {- | Non-empty sequence of ASCII decimal digits,
 corresponding to `Numeric.lexDigits`.
 
->>> saratiRegG digitsGrammar
+>>> runGrammor digitsGrammar :: SaratiReg
 "[0123456789]+"
->>> parsecResult (parsecG digitsGrammar "0123abc")
+>>> parsecResult (parsecP digitsGrammar "0123abc")
 Just "0123"
->>> ($ "") <$> printG digitsGrammar "0123" :: Maybe String
+>>> ($ "") <$> printP digitsGrammar "0123" :: Maybe String
 Just "0123"
 -}
-digitsGrammar :: RegGrammar Char String
+digitsGrammar :: RegGrammatical Char p => p String String
 digitsGrammar = someP (oneOf "0123456789")
 
 {- | Add an optional leading @-@ sign to an unsigned numeric grammar,
 corresponding to `Numeric.readSigned` and `Numeric.showSigned`.
 
->>> saratiRegG (signedGrammar (decGrammar @Integer))
+>>> runGrammor (signedGrammar (decGrammar @Integer)) :: SaratiReg
 "-?[0123456789]+"
->>> ($ "") <$> printG (signedGrammar (decGrammar @Integer)) (-42) :: Maybe String
+>>> ($ "") <$> printP (signedGrammar (decGrammar @Integer)) (-42) :: Maybe String
 Just "-42"
->>> parsecResult (parsecG (signedGrammar (decGrammar @Integer)) "-42")
+>>> parsecResult (parsecP (signedGrammar (decGrammar @Integer)) "-42")
 Just (-42)
 
 The least value of a bounded type, whose negation is itself,
 is printed & parsed too, so long as the unsigned grammar does so.
 
->>> ($ "") <$> printG (signedGrammar (decGrammar @Int)) minBound :: Maybe String
+>>> ($ "") <$> printP (signedGrammar (decGrammar @Int)) minBound :: Maybe String
 Just "-9223372036854775808"
 -}
 signedGrammar
@@ -1370,9 +1204,9 @@ That prints as its absolute value, which parses as it, so that
 
 >>> let d3 = orP [only i >? terminal (show i) | i <- [0 .. 2]]
 >>> let base3 = intAtBaseGrammar @Integer 3 d3
->>> ($ "") <$> printG base3 42 :: Maybe String
+>>> ($ "") <$> printP base3 42 :: Maybe String
 Just "1120"
->>> parsecResult (parsecG base3 "1120")
+>>> parsecResult (parsecP base3 "1120")
 Just 42
 -}
 intAtBaseGrammar
@@ -1395,7 +1229,7 @@ intAtBaseGrammar base digitG
           (q, r) -> go q (abs (fromIntegral r) : acc)
 
 -- | Single digit grammar for a radix @b <= 16@ over the given characters.
-baseDigitG :: Int -> String -> RegGrammar Char Int
+baseDigitG :: RegGrammatical Char p => Int -> String -> p Int Int
 baseDigitG b cs = prism' digitToInt
   (\n -> if n >= 0 && n < b then Just (intToDigit n) else Nothing)
   >? oneOf cs
@@ -1403,53 +1237,53 @@ baseDigitG b cs = prism' digitToInt
 {- | Unsigned binary integer grammar,
 corresponding to `Numeric.readBin` and `Numeric.showBin`.
 
->>> saratiRegG (binGrammar @Integer)
+>>> runGrammor (binGrammar @Integer) :: SaratiReg
 "[01]+"
->>> ($ "") <$> printG (binGrammar @Integer) 42 :: Maybe String
+>>> ($ "") <$> printP (binGrammar @Integer) 42 :: Maybe String
 Just "101010"
->>> parsecResult (parsecG (binGrammar @Integer) "101010")
+>>> parsecResult (parsecP (binGrammar @Integer) "101010")
 Just 42
 -}
-binGrammar :: Integral a => RegGrammar Char a
+binGrammar :: (Integral a, RegGrammatical Char p) => p a a
 binGrammar = intAtBaseGrammar 2 (baseDigitG 2 "01")
 
 {- | Unsigned octal integer grammar,
 corresponding to `Numeric.readOct` and `Numeric.showOct`.
 
->>> saratiRegG (octGrammar @Integer)
+>>> runGrammor (octGrammar @Integer) :: SaratiReg
 "[01234567]+"
->>> ($ "") <$> printG (octGrammar @Integer) 42 :: Maybe String
+>>> ($ "") <$> printP (octGrammar @Integer) 42 :: Maybe String
 Just "52"
->>> parsecResult (parsecG (octGrammar @Integer) "52")
+>>> parsecResult (parsecP (octGrammar @Integer) "52")
 Just 42
 -}
-octGrammar :: Integral a => RegGrammar Char a
+octGrammar :: (Integral a, RegGrammatical Char p) => p a a
 octGrammar = intAtBaseGrammar 8 (baseDigitG 8 "01234567")
 
 {- | Unsigned decimal integer grammar,
 corresponding to `Numeric.readDec` and `Numeric.showInt`.
 
->>> saratiRegG (decGrammar @Integer)
+>>> runGrammor (decGrammar @Integer) :: SaratiReg
 "[0123456789]+"
->>> ($ "") <$> printG (decGrammar @Integer) 42 :: Maybe String
+>>> ($ "") <$> printP (decGrammar @Integer) 42 :: Maybe String
 Just "42"
->>> parsecResult (parsecG (decGrammar @Integer) "0042")
+>>> parsecResult (parsecP (decGrammar @Integer) "0042")
 Just 42
 -}
-decGrammar :: Integral a => RegGrammar Char a
+decGrammar :: (Integral a, RegGrammatical Char p) => p a a
 decGrammar = intAtBaseGrammar 10 (baseDigitG 10 "0123456789")
 
 {- | Unsigned hexadecimal integer grammar (case-insensitive on parse,
 lowercase on print), corresponding to `Numeric.readHex` and `Numeric.showHex`.
 
->>> saratiRegG (hexGrammar @Integer)
+>>> runGrammor (hexGrammar @Integer) :: SaratiReg
 "[0123456789ABCDEFabcdef]+"
->>> ($ "") <$> printG (hexGrammar @Integer) 255 :: Maybe String
+>>> ($ "") <$> printP (hexGrammar @Integer) 255 :: Maybe String
 Just "ff"
->>> parsecResult (parsecG (hexGrammar @Integer) "FF")
+>>> parsecResult (parsecP (hexGrammar @Integer) "FF")
 Just 255
 -}
-hexGrammar :: Integral a => RegGrammar Char a
+hexGrammar :: (Integral a, RegGrammatical Char p) => p a a
 hexGrammar = intAtBaseGrammar 16 $ orP
   [ baseDigitG 16 "0123456789abcdef"
   , prism' digitToInt (const Nothing) >? oneOf "ABCDEF"
@@ -1459,14 +1293,14 @@ hexGrammar = intAtBaseGrammar 16 $ orP
 corresponding to `Numeric.readFloat` and `Numeric.showFloat`.
 Refuses to print negative values, @NaN@, or infinities.
 
->>> saratiRegG (floatGrammar @Double)
+>>> runGrammor (floatGrammar @Double) :: SaratiReg
 "[0123456789]+(.[0123456789]+)?([Ee][\\+-]?[0123456789]+)?"
->>> ($ "") <$> printG (floatGrammar @Double) 3.14 :: Maybe String
+>>> ($ "") <$> printP (floatGrammar @Double) 3.14 :: Maybe String
 Just "3.14"
->>> parsecResult (parsecG (floatGrammar @Double) "1.5e-2")
+>>> parsecResult (parsecP (floatGrammar @Double) "1.5e-2")
 Just 1.5e-2
 -}
-floatGrammar :: forall a. RealFloat a => RegGrammar Char a
+floatGrammar :: forall a p. (RealFloat a, RegGrammatical Char p) => p a a
 floatGrammar = prism' fromParts toParts >?
   digitsGrammar
     >*< optionalP (terminal "." >* digitsGrammar)
@@ -1528,7 +1362,7 @@ instance IsList SaratiChar where
     = fromMaybe falseP
     . listToMaybe
     . mapMaybe prsF
-    . readP_to_S (readG saratiCharGrammar)
+    . readP_to_S (runJoker saratiCharGrammar)
     where
       prsF (cls,"") = Just cls
       prsF _ = Nothing
@@ -1548,7 +1382,7 @@ instance IsList SaratiReg where
     = fromMaybe falseP
     . listToMaybe
     . mapMaybe prsF
-    . readP_to_S (readG saratiRegGrammar)
+    . readP_to_S (runJoker saratiRegGrammar)
     where
       prsF (rex,"") = Just rex
       prsF _ = Nothing
@@ -1567,7 +1401,7 @@ instance IsList Sarati where
     = fromMaybe falseP
     . listToMaybe
     . mapMaybe prsF
-    . readP_to_S (readG saratiGrammar)
+    . readP_to_S (runJoker saratiGrammar)
     where
       prsF (cfg,"") = Just cfg
       prsF _ = Nothing
@@ -1582,11 +1416,11 @@ instance Read Sarati where
   readsPrec = readsGrammar saratiGrammar
 
 {- | Read a string literal, as `String`'s `readsPrec` does,
-& its text by a `Grammar`, so that @read . show = id@.
+& its text by a grammar, so that @read . show = id@.
 -}
-readsGrammar :: Grammar Char a -> Int -> ReadS a
+readsGrammar :: Joker ReadP a a -> Int -> ReadS a
 readsGrammar grammar precision str =
   [ (a, rest)
   | (text, rest) <- readsPrec @String precision str
-  , a <- take 1 [a | (a, "") <- readP_to_S (readG grammar) text]
+  , a <- take 1 [a | (a, "") <- readP_to_S (runJoker grammar) text]
   ]

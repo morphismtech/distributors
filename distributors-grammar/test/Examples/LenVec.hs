@@ -13,7 +13,7 @@ data LenVec = LenVec {length :: Natural, vector :: [Natural]}
 
 makeNestedPrisms ''LenVec
 
-lenvecGrammar :: CtxGrammar Char LenVec
+lenvecGrammar :: CtxGrammatical Char p => p LenVec LenVec
 lenvecGrammar = _LenVec >? P.do
   let vectorG n = sepWith "," (exactly n) decGrammar
   len <- decGrammar          -- bonds to _LenVec

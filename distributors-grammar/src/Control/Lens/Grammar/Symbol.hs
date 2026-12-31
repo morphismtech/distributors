@@ -49,8 +49,8 @@ class NonTerminalSymbol s where
   nonTerminal :: String -> s
 
 -- instances
-instance TerminalSymbol token (f ())
-  => TerminalSymbol token (Joker f () ()) where
+instance (a ~ (), b ~ (), TerminalSymbol token (f ()))
+  => TerminalSymbol token (Joker f a b) where
     terminal = Joker . terminal @token
 instance TerminalSymbol Char (ReadP ()) where
   terminal str = string str *> pure ()

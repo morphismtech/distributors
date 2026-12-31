@@ -15,7 +15,7 @@ in two layers: `tsTokensGrammar` of their tokens, by their
 by the compiler's names of their nodes, so that they parse & print
 together.
 
-Both layers parse by `parsecG` & print by `unparsecG`, locating failures,
+Both layers parse by `parsecP` & print by `unparsecP`, locating failures,
 since `tsTokensGrammar` scans tokens without their trivia, as the compiler
 does. `tsGrammar` isn't @LL(1)@: it backtracks, by `try`, where TypeScript's
 syntax needs more lookahead. Here, a declaration prints as tokens,
@@ -23,11 +23,11 @@ syntax needs more lookahead. Here, a declaration prints as tokens,
 
 >>> :set -XOverloadedStrings
 >>> let point = ObjectType [PropertySignature [] (PropertyIdentifier "x") False (Just (KeywordType NumberKeyword))]
->>> let printed = unparsecG tsGrammar [TypeAliasDeclaration [ExportKeyword] "Point" [] point] ([] :: [TsToken])
->>> let source = parsecStream (unparsecG tsTokensGrammar (parsecStream printed) ("" :: String))
+>>> let printed = unparsecP tsGrammar [TypeAliasDeclaration [ExportKeyword] "Point" [] point] ([] :: [TsToken])
+>>> let source = parsecStream (unparsecP tsTokensGrammar (parsecStream printed) ("" :: String))
 >>> putStr source
 export type Point = { x: number };
->>> parsecResult (parsecG tsGrammar (concat (parsecResult (parsecG tsTokensGrammar source)))) == Just [TypeAliasDeclaration [ExportKeyword] "Point" [] point]
+>>> parsecResult (parsecP tsGrammar (concat (parsecResult (parsecP tsTokensGrammar source)))) == Just [TypeAliasDeclaration [ExportKeyword] "Point" [] point]
 True
 -}
 
@@ -470,9 +470,9 @@ rescans it.
 A number is spelled by its digits, letters, separators & points,
 as in @0xFF@, @1_000.5@ or @1n@, but not by a signed exponent.
 
-It's a `RegGrammar`, since each token's spelling is a regular language.
+It's `RegGrammatical`, since each token's spelling is a regular language.
 -}
-tsTokenGrammar :: RegGrammar Char TsToken
+tsTokenGrammar :: RegGrammatical Char p => p TsToken TsToken
 tsTokenGrammar = orP
   [ kindOf WhitespaceTrivia >? someP (oneOf (" \t\f\v" :: String))
   , kindOf NewLineTrivia >? orP
@@ -524,7 +524,7 @@ tsTokenGrammar = orP
         )
       *< terminal "/"
 
-identifierStart :: RegGrammar Char Char
+identifierStart :: RegGrammatical Char p => p Char Char
 identifierStart = orP
   [ asIn UppercaseLetter, asIn LowercaseLetter
   , asIn TitlecaseLetter, asIn ModifierLetter
@@ -532,7 +532,7 @@ identifierStart = orP
   , oneOf ("_$" :: String)
   ]
 
-stringChar :: Char -> RegGrammar Char Char
+stringChar :: RegGrammatical Char p => Char -> p Char Char
 stringChar quote = orP
   [ notOneOf (quote : '\\' : ['\0' .. '\31'])
   , terminal "\\" >* orP
@@ -546,7 +546,7 @@ stringChar quote = orP
   where
     hexDigits = "0123456789abcdefABCDEF" :: String
 
-templateChar :: RegGrammar Char Char
+templateChar :: RegGrammatical Char p => p Char Char
 templateChar = orP
   [ notOneOf ("`$\\" :: String)
   , terminal "\\" >* oneOf ("`$\\" :: String)
@@ -554,16 +554,16 @@ templateChar = orP
 
 {- | Tokens, scanned from their characters without their trivia,
 as the TypeScript compiler's scanner skips trivia, & printed with them,
-as `tsGrammar` prints them, so that `tsGrammar` parses by `parsecG`.
+as `tsGrammar` prints them, so that `tsGrammar` parses by `parsecP`.
 A @}@ which closes a template's substitution is scanned as the template's
 middle or tail, by the depth of braces within the substitutions open,
 as the compiler's parser rescans it.
 
-It's a `CtxGrammar` by monadic bonding: each token is scanned in the
+It's `CtxGrammatical` by monadic bonding: each token is scanned in the
 context of the tokens before it, whose braces & templates bond, by
 @P.@`Data.Profunctor.Monadic.Do.>>=`, the depths that a @}@ is scanned by.
 -}
-tsTokensGrammar :: CtxGrammar Char [TsToken]
+tsTokensGrammar :: CtxGrammatical Char p => p [TsToken] [TsToken]
 tsTokensGrammar = rmap
   (\scanned -> [t | t <- scanned, tokenCategory t `notElem` trivial])
   (tokensWithin [])
@@ -697,19 +697,15 @@ _HexCode = prism'
 -- Syntax --
 
 -- | The interpreters of TypeScript's syntax.
-type TsGrammatical p =
-  ( Lexical TsToken p, Alternator p
-  , forall x y. BackusNaurForm (p x y)
-  , forall x y. Tried (p x y)
-  )
+type TsGrammatical p = Grammatical TsToken p
 
 {- | The declarations of a declaration file, of tokens, by the TypeScript
 compiler's syntax, printed one per line, indented within blocks, & with
 object types on one line. Trivia print conventionally, & parse only
-from tokens with trivia, by `parseG`, since `tsTokensGrammar` scans
+from tokens with trivia, by `parseP`, since `tsTokensGrammar` scans
 without them. Its @;@s print, & parse if they're there.
 
-It's a context-free `Grammar`, though not @LL(1)@:
+It's a context-free `Grammatical` grammar, though not @LL(1)@:
 TypeScript's syntax needs more lookahead in places,
 where it backtracks by `try`: declarations' & members' modifiers, imports'
 forms & their @type@ & @as@, comma-separated lists after their first item,
@@ -721,7 +717,7 @@ Printing a file, of many tokens, is linear into a stream which grows
 at its end in constant time, like a `Data.Sequence.Seq`, rather than
 a list.
 -}
-tsGrammar :: Grammar TsToken [TsDeclaration]
+tsGrammar :: Grammatical TsToken p => p [TsDeclaration] [TsDeclaration]
 tsGrammar = manyP (declaration 0 *< newline)
 
 -- | A declaration, at a depth of indentation.

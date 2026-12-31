@@ -35,9 +35,9 @@ heredocP = heredocLines >~ symbol "<<" >* contextuallyT (delimitBy (==)) lineP
     symbol = terminal
     lineP = manyP (notOneOf "\n") *< symbol "\n"
 
--- | Heredocs as a `CtxGrammar`, applying `delimitBy` `contextually`,
--- so it runs as any `CtxGrammar` does, by `Parsector` too.
-heredocG :: CtxGrammar Char Heredoc
+-- | Heredocs as a `CtxGrammatical` grammar, applying `delimitBy` `contextually`,
+-- so it runs as any `CtxGrammatical` grammar does, by `Parsector` too.
+heredocG :: CtxGrammatical Char p => p Heredoc Heredoc
 heredocG = heredocLines >~ terminal "<<" >* contextually (delimitBy (==)) lineG
   where
     lineG = manyP (notOneOf "\n") *< terminal "\n"

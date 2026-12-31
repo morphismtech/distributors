@@ -15,7 +15,7 @@ data Chain
 
 makePrisms ''Chain
 
-chainGrammar :: Grammar Char Chain
+chainGrammar :: Grammatical Char p => p Chain Chain
 chainGrammar = ruleRec "chain" seqG
   where
     seqG chn = rule "seq" $

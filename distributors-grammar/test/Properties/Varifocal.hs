@@ -157,17 +157,17 @@ varifocalProperties = do
         let es = [Left n, Right s, Right (s ++ ".")]
         in map (printedE (cloneVarifocal composite)) es === map (printedE composite) es
           .&&. parsedE (cloneVarifocal composite) (s ++ ".") === parsedE composite (s ++ ".")
-  describe "contextually, in a CtxGrammar" $ do
+  describe "contextually, in a CtxGrammatical grammar" $ do
     for_ heredocExamples $ \(h, str) ->
       it ("parses, prints & parsecs " <> show str <> " as heredocP does") $ do
-        [x | (x, "") <- parseG heredocG str] `shouldBe` [h]
-        [pr "" | pr <- printG heredocG h] `shouldBe` [str]
-        parsecResult (parsecG heredocG str) `shouldBe` Just h
-        parsecResult (unparsecG heredocG h "") `shouldBe` Just h
+        [x | (x, "") <- parseP heredocG str] `shouldBe` [h]
+        [pr "" | pr <- printP heredocG h] `shouldBe` [str]
+        parsecResult (parsecP heredocG str) `shouldBe` Just h
+        parsecResult (unparsecP heredocG h "") `shouldBe` Just h
     it "doesn't print a body line equal to its tag" $
-      [pr "" | pr <- printG heredocG (Heredoc "EOF" ["EOF"])] `shouldBe` []
+      [pr "" | pr <- printP heredocG (Heredoc "EOF" ["EOF"])] `shouldBe` []
     it "backtracks by Parsector, closing at the first line equal to its tag" $
-      parsecResult (parsecG heredocG "<<A\nb\nA\n") `shouldBe` Just (Heredoc "A" ["b"])
+      parsecResult (parsecP heredocG "<<A\nb\nA\n") `shouldBe` Just (Heredoc "A" ["b"])
   describe ">?<*, Bifocal's applicator" $ do
     prop "applies a Prismoid as mapPrismoid does" $ \(s :: String) ->
       parseP (atLeast 1 >?<* (anyToken :: Parsor String Maybe Char Char)) s
