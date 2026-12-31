@@ -77,6 +77,12 @@ tryRollbackTests = do
     parsecOffset actual `shouldBe` 0
     parsecStream actual `shouldBe` ""
     parsecResult actual `shouldBe` (Nothing :: Maybe String)
+  it "is idempotent (try . try = try)" $ do
+    let g :: Grammar Char String
+        g = tokens "ab"
+    for_ ["ab", "ax", ""] $ \s -> do
+      parsecG (try (try g)) s `shouldBe` parsecG (try g) s
+      unparsecG (try (try g)) s "" `shouldBe` unparsecG (try g) s ""
 
 testCfg :: (Show a, Eq a) => Bool -> [(a, String)] -> Grammar Char a -> Spec
 testCfg isLL1 examples grammar = do

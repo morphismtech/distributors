@@ -698,7 +698,7 @@ _HexCode = prism'
 
 -- | The interpreters of TypeScript's syntax.
 type TsGrammatical p =
-  ( Lexical TsToken p, Alternator p, Filtrator p
+  ( Lexical TsToken p, Alternator p
   , forall x y. BackusNaurForm (p x y)
   , forall x y. Tried (p x y)
   )
@@ -709,8 +709,8 @@ object types on one line. Trivia print conventionally, & parse only
 from tokens with trivia, by `parseG`, since `tsTokensGrammar` scans
 without them. Its @;@s print, & parse if they're there.
 
-It's a `CtxGrammar` by `try`, rather than by monadic bonding, since it
-isn't @LL(1)@: TypeScript's syntax needs more lookahead in places,
+It's a context-free `Grammar`, though not @LL(1)@:
+TypeScript's syntax needs more lookahead in places,
 where it backtracks by `try`: declarations' & members' modifiers, imports'
 forms & their @type@ & @as@, comma-separated lists after their first item,
 members' signatures, constructors & accessors, a binding's name before
@@ -721,7 +721,7 @@ Printing a file, of many tokens, is linear into a stream which grows
 at its end in constant time, like a `Data.Sequence.Seq`, rather than
 a list.
 -}
-tsGrammar :: CtxGrammar TsToken [TsDeclaration]
+tsGrammar :: Grammar TsToken [TsDeclaration]
 tsGrammar = manyP (declaration 0 *< newline)
 
 -- | A declaration, at a depth of indentation.

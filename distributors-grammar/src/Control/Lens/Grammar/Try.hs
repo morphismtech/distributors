@@ -33,3 +33,4 @@ class Tried p where
 instance Tried (f b) => Tried (Joker f a b) where
   try = Joker . try . runJoker
 instance Tried (ReadP a)
+
