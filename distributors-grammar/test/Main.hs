@@ -149,5 +149,5 @@ instance BackusNaurForm (WrapMega a) where
   ruleRec lbl = rule lbl . fix
 instance Filterable WrapMega where
   catMaybes m = m >>= maybe (fail "unrestricted filtration") pure
-instance MonadTry WrapMega where
+instance Tried (WrapMega a) where
   try (WrapMega p) = WrapMega (M.try p)

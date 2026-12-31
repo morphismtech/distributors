@@ -29,9 +29,9 @@ import Control.Lens
 import Control.Lens.Grammar.BackusNaur
 import Control.Lens.Grammar.Symbol
 import Control.Lens.Grammar.Token
+import Control.Lens.Grammar.Try
 import Control.Lens.PartialIso
 import Control.Monad
-import Control.Monad.Fail.Try
 import Data.Monoid.Disjunctive
 import Data.Profunctor
 import Data.Profunctor.Unsafe ((#.), (.#))
@@ -42,6 +42,7 @@ import Data.Profunctor.Monoidal
 import Data.Tree
 import GHC.Exts
 import Prelude hiding (id, (.))
+import Witherable (Filterable (..))
 
 {- | t'Parsector' is an invertible @LL(1)@ parser which is intended
 to provide detailed failure information, based on [Parsec]
@@ -332,7 +333,7 @@ instance Categorized (Item s) => Alternative (Parsector s a) where
 instance Categorized (Item s) => MonadPlus (Parsector s a)
 instance Categorized (Item s) => MonadFail (Parsector s a) where
   fail msg = rule msg empty
-instance Categorized (Item s) => MonadTry (Parsector s a) where
+instance Tried (Parsector s a b) where
   -- | On failure, resets `parsecLooked` to @False@, allowing
   -- the enclosing `<|>` to try the next alternative even if @p@
   -- consumed input. Also restores the stream/offset decision state.

@@ -29,8 +29,8 @@ import Control.Lens.Grammar.BackusNaur
 import Control.Lens.Grammar.Machine
 import Control.Lens.Grammar.Symbol
 import Control.Lens.Grammar.Token
+import Control.Lens.Grammar.Try
 import Control.Monad
-import Control.Monad.Fail.Try
 import Data.Coerce
 import Data.Monoid
 import Data.Monoid.Disjunctive
@@ -43,6 +43,7 @@ import Data.Profunctor.Monadic (MonadicTrans (..))
 import Data.Void
 import Prelude hiding (id, (.))
 import GHC.Exts
+import Witherable (Filterable (..))
 
 -- | t'Printor' is a simple printer `Profunctor`.
 newtype Printor s f a b = Printor {runPrintor :: a -> f (b, s -> s)}
@@ -203,10 +204,9 @@ instance
   ) => IsString (Parsor s m s s) where
   fromString = tokens
 instance BackusNaurForm (Parsor s m a b)
+instance Tried (Parsor s m a b)
 instance (Alternative m, Monad m) => MonadFail (Parsor s m a) where
   fail _ = empty
-instance (Alternative m, Monad m, Filterable m)
-  => MonadTry (Parsor s m a)
 instance AsEmpty s => Matching s (Parsor s [] a b) where
   word =~ p = case
     [ () | (_, remaining) <- runParsor p Nothing word
@@ -329,10 +329,9 @@ instance
   ) => IsString (Printor s m s s) where
   fromString = tokens
 instance BackusNaurForm (Printor s m a b)
+instance Tried (Printor s m a b)
 instance (Alternative m, Monad m) => MonadFail (Printor s m a) where
   fail _ = empty
-instance (Alternative m, Monad m, Filterable m)
-  => MonadTry (Printor s m a)
 
 -- Grammor instances
 instance Functor (Grammor k a) where fmap _ = coerce
@@ -378,5 +377,7 @@ instance TerminalSymbol token k
 instance BackusNaurForm k => BackusNaurForm (Grammor k a b) where
   rule name = Grammor . rule name . runGrammor
   ruleRec name = Grammor . ruleRec name . dimap Grammor runGrammor
+instance Tried k => Tried (Grammor k a b) where
+  try = Grammor . try . runGrammor
 instance Matching s k => Matching s (Grammor k a b) where
   word =~ pattern = word =~ runGrammor pattern

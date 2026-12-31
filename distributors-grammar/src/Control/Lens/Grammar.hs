@@ -60,6 +60,7 @@ import Control.Lens.Grammar.Machine
 import Control.Lens.Grammar.RegEx
 import Control.Lens.Grammar.Token
 import Control.Lens.Grammar.Symbol
+import Control.Lens.Grammar.Try
 import Data.Bifunctor.Joker
 import Data.Char (chr, digitToInt, intToDigit, ord)
 import qualified Data.Map.Strict as Map
@@ -84,6 +85,7 @@ import Text.ParserCombinators.ReadP (ReadP, readP_to_S)
 import Witherable
 
 -- Re-exports
+import Control.Applicative as X (Alternative (..))
 import Control.Lens.Cons as X
 import Control.Lens.Empty as X
 import Control.Lens.Grammar.BackusNaur as X
@@ -91,12 +93,14 @@ import Control.Lens.Grammar.Machine as X
 import Control.Lens.Grammar.RegEx as X
 import Control.Lens.Grammar.Symbol as X
 import Control.Lens.Grammar.Token as X
+import Control.Lens.Grammar.Try as X
 import Control.Lens.PartialIso as X
 import Control.Lens.Bifocal as X
 import Control.Lens.Diopter as X
 import Control.Lens.Prismoid as X
 import Control.Lens.Varifocal as X
-import Control.Monad.Fail.Try as X
+import Control.Monad as X (MonadPlus (..))
+import Control.Monad.Fail as X (MonadFail (..))
 import Data.Monoid.Disjunctive as X
 import Data.Profunctor.Distributor as X
 import Data.Profunctor.Monoidal.Cocartesian as X
@@ -106,6 +110,7 @@ import Data.Profunctor.Grammar.Parsector as X
 import Data.Profunctor.Monoidal as X
 import Data.Traversable.Homogeneous as X
 import Data.Traversable.Homogeneous.Enumerable as X
+import Witherable as X (Filterable (..))
 
 -- $setup
 -- >>> import Data.String (fromString)
@@ -234,11 +239,14 @@ type RegGrammar token a = forall p.
   , Alternator p
   ) => p a a
 
-{- | Context-free `Grammar`s add two capabilities to `RegGrammar`s,
-coming from the `BackusNaurForm` interface
+{- | Context-free `Grammar`s add three capabilities to `RegGrammar`s,
 
 * `rule` abstraction,
-* and general recursion.
+* general recursion,
+* and backtracking.
+
+The first two come from the `BackusNaurForm` interface,
+and backtracking with `try` comes from the `Tried` interface.
 
 `Control.Lens.Grammar.saratiRegGrammar` and
 `Control.Lens.Grammar.saratiGrammar` are examples of context-free
@@ -373,6 +381,7 @@ type Grammar token a = forall p.
   ( Lexical token p
   , Alternator p
   , forall x y. BackusNaurForm (p x y)
+  , forall x y. Tried (p x y)
   ) => p a a
 
 {- | For context-sensitivity,
@@ -512,7 +521,10 @@ type CtxGrammar token a = forall p.
   ( Lexical token p
   , Alternator p
   , Filtrator p
-  , MonadicTry p
+  , forall x. MonadFail (p x)
+  , forall x. MonadPlus (p x)
+  , forall x y. BackusNaurForm (p x y)
+  , forall x y. Tried (p x y)
   ) => p a a
 
 {- |
@@ -670,7 +682,7 @@ newtype SaratiReg = SaratiReg {runSaratiReg :: RegEx Char Void}
     , Semigroup, Monoid, DisjunctiveMonoid, KleeneStarAlgebra
     , Tokenized Char
     , TerminalSymbol Char
-    , Matching String
+    , Matching String, Tried
     )
 
 {- | t'Sarati' is an embedded domain specific language for
@@ -718,7 +730,7 @@ newtype Sarati = Sarati {runSarati :: Bnf String (RegEx Char String)}
     , Tokenized Char
     , TerminalSymbol Char, NonTerminalSymbol
     , BackusNaurForm
-    , Matching String
+    , Matching String, Tried
     )
 
 makeNestedPrisms ''Bnf
@@ -1239,6 +1251,7 @@ applicativeG
      , Tokenized token (f token)
      , TerminalSymbol token (f ())
      , forall x. BackusNaurForm (f x)
+     , forall x. Tried (f x)
      )
   => Grammar token a -- ^ context-free grammar
   -> f a
@@ -1278,7 +1291,7 @@ instance BackusNaurForm (WrapMega a) where
   ruleRec lbl = rule lbl . fix
 instance Filterable WrapMega where
   catMaybes m = m >>= maybe (fail "unrestricted filtration") pure
-instance MonadTry WrapMega where
+instance Tried (WrapMega a) where
   try (WrapMega p) = WrapMega (M.try p)
 
 megaparsecG
@@ -1289,9 +1302,13 @@ megaparsecG gram = unwrapMega (monadG gram)
 
 -}
 monadG
-  :: ( MonadTry m
+  :: ( MonadFail m
+     , MonadPlus m
+     , Filterable m
      , Tokenized token (m token)
      , TerminalSymbol token (m ())
+     , forall x. BackusNaurForm (m x)
+     , forall x. Tried (m x)
      )
   => CtxGrammar token a -- ^ context-sensitive grammar
   -> m a

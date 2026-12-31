@@ -19,6 +19,7 @@ module Control.Lens.Grammar.RegEx
 
 import Control.Lens.Grammar.Symbol
 import Control.Lens.Grammar.Token
+import Control.Lens.Grammar.Try
 import Data.Foldable (asum)
 import Data.List (nub, tails)
 import Data.Maybe (listToMaybe)
@@ -71,6 +72,7 @@ instance (Categorized token, Eq rule)
     terminal = sequenced . map token
 instance NonTerminalSymbol (RegEx token String) where
   nonTerminal = NonTerminal
+instance Tried (RegEx token rule)
 instance Categorized token => Tokenized token (RegEx token rule) where
   tokenClass = Class
 instance (Categorized token, Eq rule) => Monoid (RegEx token rule) where

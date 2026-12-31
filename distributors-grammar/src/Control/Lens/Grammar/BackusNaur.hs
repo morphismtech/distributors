@@ -14,7 +14,7 @@ See Naur & Backus, et al.
 
 module Control.Lens.Grammar.BackusNaur
   ( -- * BackusNaurForm
-    BackusNaurForm (..), failBnf
+    BackusNaurForm (..)
   , Bnf (..)
   , liftBnf0
   , liftBnf1
@@ -26,6 +26,7 @@ import Control.Lens
 import Control.Lens.Grammar.RegEx
 import Control.Lens.Grammar.Token
 import Control.Lens.Grammar.Symbol
+import Control.Lens.Grammar.Try
 import Data.Bifunctor.Joker
 import Data.Coerce
 import Data.Function
@@ -60,6 +61,11 @@ determining default methods for a `BackusNaurForm`.
 
 The `BackusNaurForm` interface permits overloading these methods,
 and tracing them with a label.
+When @m a@ is a `BackusNaurForm` for a `MonadFail`
+& `Control.Applicative.Alternative` @m@,
+`fail` should trace its message with a `rule` label.
+
+> prop> fail label = rule label empty
 
 Both context-free `Control.Lens.Grammar.Grammar`s
 & `Control.Lens.Grammar.CtxGrammar`s
@@ -78,10 +84,6 @@ class BackusNaurForm bnf where
   {- | General recursion. -}
   ruleRec :: String -> (bnf -> bnf) -> bnf
   ruleRec _ = fix
-
--- | A nonterminal symbol to indicate a failure.
-failBnf :: (BackusNaurForm bnf, DisjunctiveMonoid bnf) => String -> bnf
-failBnf msg = rule msg falseP
 
 {- | A t'Bnf' consists of a distinguished starting rule
 and a map of rules by their names, which can be of any `Ord`ered type.
@@ -211,6 +213,8 @@ instance TerminalSymbol token rule
 instance NonTerminalSymbol rule
   => NonTerminalSymbol (Bnf name rule) where
   nonTerminal = liftBnf0 . nonTerminal
+instance Tried rule => Tried (Bnf name rule) where
+  try = liftBnf1 try
 instance Tokenized token rule
   => Tokenized token (Bnf name rule) where
   anyToken = liftBnf0 anyToken
