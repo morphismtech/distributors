@@ -2522,7 +2522,7 @@ Bnf {startBnf = JsonBoolean, rulesBnf = fromList []}
 >>> jsonType (Maybe Ordering)
 Bnf {startBnf = JsonUnion [JsonNull,JsonRule Ordering], rulesBnf = fromList [(Ordering,JsonUnion [JsonLiteral "LT",JsonLiteral "EQ",JsonLiteral "GT"])]}
 -}
-jsonType :: forall (a :: Type) -> Json a => Bnf SomeTypeRep JsonType
+jsonType :: forall (a :: Type) -> Json a => Bnf SomeTypeRep JsonType JsonType
 jsonType a = Bnf start rules
   where
     JsonTypor typed = json @a @JsonTypor
@@ -2537,9 +2537,9 @@ which `jsonTsPut` puts.
 -}
 jsonTsDeclarations :: forall (as :: [Type]) -> All Json as => [TsDeclaration]
 jsonTsDeclarations as = tsDeclarations $ hcollapse
-  (hcpure (Proxy @Json) root :: NP (K (Bnf SomeTypeRep JsonType)) as)
+  (hcpure (Proxy @Json) root :: NP (K (Bnf SomeTypeRep JsonType JsonType)) as)
   where
-    root :: forall a. Json a => K (Bnf SomeTypeRep JsonType) a
+    root :: forall a. Json a => K (Bnf SomeTypeRep JsonType JsonType) a
     root = K (jsonType (type a))
 
 {- | Put the TypeScript declarations of the JSON of types to a handle,
@@ -2739,7 +2739,7 @@ tupleShapes = \case
 unqualified names, or else their qualified names, or else their numbered
 qualified names, as TypeScript identifiers, in order of their names.
 -}
-tsDeclarations :: [Bnf SomeTypeRep JsonType] -> [TsDeclaration]
+tsDeclarations :: [Bnf SomeTypeRep JsonType JsonType] -> [TsDeclaration]
 tsDeclarations bnfs =
   [ TypeAliasDeclaration [ExportKeyword] identifier [] (tsType rules names ruleType)
   | (identifier, ruleType) <- sortOn fst

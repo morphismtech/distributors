@@ -49,7 +49,6 @@ import Control.Lens.Grammar.Machine
 import Control.Lens.Grammar.RegEx
 import Control.Lens.Grammar.Token
 import Control.Lens.Grammar.Symbol
-import Control.Lens.Grammar.Try
 import Data.Char (chr, digitToInt, intToDigit, ord)
 import qualified Data.Map.Strict as Map
 import Data.Maybe hiding (mapMaybe)
@@ -81,7 +80,6 @@ import Control.Lens.Grammar.Machine as X
 import Control.Lens.Grammar.RegEx as X
 import Control.Lens.Grammar.Symbol as X
 import Control.Lens.Grammar.Token as X
-import Control.Lens.Grammar.Try as X
 import Control.Lens.PartialIso as X
 import Control.Lens.Bifocal as X
 import Control.Lens.Diopter as X
@@ -371,7 +369,7 @@ A context-free grammar can be compiled into a t'Transducer' with
 >>> import System.Random
 >>> let gen = mkStdGen 69
 >>> evalState (take 15 <$> regexLang) gen
-["","\776269","|","\450350\249908","\770923?","\1026934|","()","[]","\\^","\\r","|\199942","||","\888694\310055\919052","\561306\49903?","\94503\874056|"]
+["","\776269","$","|","\450350\249908","\770923$","\1008821?","\1026934|","$\31458","$$","$?","$|","()","[]","\\*"]
 
 >>> import Data.Tree (drawForest)
 
@@ -545,13 +543,13 @@ Since both t'Parsor' & t'Parsector' are @LL@ parsers they
 diverge if the grammar they're run on is left-recursive.
 
 >>> parsecP (rule "foo" (fail "bar") >|< fail "baz") "abc"
-ParsecState {parsecLooked = False, parsecOffset = 0, parsecStream = "abc", parsecFailure = ParsecFailure {parsecExpect = TokenClass {oneOfTokens = fromList "", orTokenTests = fromList []}, parsecLabels = [Node {rootLabel = "foo", subForest = [Node {rootLabel = "bar", subForest = []}]},Node {rootLabel = "baz", subForest = []}]}, parsecResult = Nothing}
+ParsecState {parsecLooked = False, parsecOffset = 0, parsecStream = "abc", parsecFailure = ParsecFailure {parsecExpect = TokenClass {oneOfTokens = fromList "", orTokenTests = fromList []}, parsecUnexpected = fromList [], parsecLabels = [Node {rootLabel = "foo", subForest = [Node {rootLabel = "bar", subForest = []}]},Node {rootLabel = "baz", subForest = []}]}, parsecChecks = [], parsecResult = Nothing}
 
 >>> parsecP (manyP (token 'a') >*< asIn DecimalNumber) "aaab"
-ParsecState {parsecLooked = True, parsecOffset = 3, parsecStream = "b", parsecFailure = ParsecFailure {parsecExpect = TokenClass {oneOfTokens = fromList "a", orTokenTests = fromList [TokenTest {notOneOfTokens = fromList "", andCategoryTest = AsIn DecimalNumber}]}, parsecLabels = []}, parsecResult = Nothing}
+ParsecState {parsecLooked = True, parsecOffset = 3, parsecStream = "b", parsecFailure = ParsecFailure {parsecExpect = TokenClass {oneOfTokens = fromList "a", orTokenTests = fromList [TokenTest {notOneOfTokens = fromList "", andCategoryTest = AsIn DecimalNumber}]}, parsecUnexpected = fromList [], parsecLabels = []}, parsecChecks = [], parsecResult = Nothing}
 
 >>> unparsecP (tokens "abc") "abx" ""
-ParsecState {parsecLooked = True, parsecOffset = 2, parsecStream = "ab", parsecFailure = ParsecFailure {parsecExpect = TokenClass {oneOfTokens = fromList "c", orTokenTests = fromList []}, parsecLabels = []}, parsecResult = Nothing}
+ParsecState {parsecLooked = True, parsecOffset = 2, parsecStream = "ab", parsecFailure = ParsecFailure {parsecExpect = TokenClass {oneOfTokens = fromList "c", orTokenTests = fromList []}, parsecUnexpected = fromList [], parsecLabels = []}, parsecChecks = [], parsecResult = Nothing}
 
 Without `try`, t'Parsector' commits to the first alternative
 once it consumes a token, & `try` restores the second.
@@ -748,7 +746,7 @@ using `BooleanAlgebra` combinators.
 >>> tokenClass (oneOf "abcxyz" >&< notOneOf "xyz") :: SaratiReg
 "[abc]"
 >>> tokenClass (notOneOf "#$%" >&< notAsIn Control) :: SaratiReg
-"[^#$%\\P{Cc}]"
+"[^#\\$%\\P{Cc}]"
 >>> tokenClass (allP notAsIn [MathSymbol, Control]) :: SaratiReg
 "\\P{Sm|Cc}"
 >>> tokenClass (notP (oneOf "xyz")) :: SaratiReg
@@ -765,6 +763,7 @@ newtype SaratiReg = SaratiReg {runSaratiReg :: RegEx Char Void}
     , Semigroup, Monoid, DisjunctiveMonoid, KleeneStarAlgebra
     , Tokenized Char
     , TerminalSymbol Char
+    , NotFollowed Char
     , Matching String, Tried
     )
 
@@ -806,12 +805,14 @@ But they also support `BackusNaurForm` `rule`s and `ruleRec`s.
 \q{∞-loop}
 {∞-loop} = \q{∞-loop}
 -}
-newtype Sarati = Sarati {runSarati :: Bnf String (RegEx Char String)}
+newtype Sarati = Sarati
+  {runSarati :: Bnf String (RegEx Char String) (RegEx Char String)}
   deriving newtype
     ( Eq, Ord
     , Semigroup, Monoid, DisjunctiveMonoid, KleeneStarAlgebra
     , Tokenized Char
     , TerminalSymbol Char, NonTerminalSymbol
+    , NotFollowed Char
     , BackusNaurForm
     , Matching String, Tried
     )
@@ -830,8 +831,8 @@ makeNestedPrisms ''Sarati
 \q{cc}
 {cat} = Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
 {cc} = \q{class-atom}(\|\q{class-atom})*
-{char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Zl|Zp|Cc|Cf|Cs}]|\\\q{char-escape}
-{char-escape} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-special}
+{char} = [^\$\(\)\*\+\?\[\\\]\^\{\|\}\P{Zl|Zp|Cc|Cf|Cs}]|\\\q{char-escape}
+{char-escape} = [\$\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-special}
 {char-special} = [afnrtv]|x\{\q{hex-code}\}
 {class-atom} = \q{char}|\[\q{char}*\]|\q{class-cat}|\[\^\q{char}*\q{class-cat}?\]
 {class-cat} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
@@ -1029,8 +1030,8 @@ are a context-free language.
 >>> putStringLn (runGrammor saratiRegGrammar :: Sarati)
 \q{rg}
 {cat} = Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
-{char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Zl|Zp|Cc|Cf|Cs}]|\\\q{char-escape}
-{char-escape} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-special}
+{char} = [^\$\(\)\*\+\?\[\\\]\^\{\|\}\P{Zl|Zp|Cc|Cf|Cs}]|\\\q{char-escape}
+{char-escape} = [\$\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-special}
 {char-special} = [afnrtv]|x\{\q{hex-code}\}
 {class-atom} = \q{char}|\[\q{char}*\]|\q{class-cat}|\[\^\q{char}*\q{class-cat}?\]
 {class-cat} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
@@ -1041,12 +1042,32 @@ are a context-free language.
 {nat-nz} = [123456789][0123456789]{0,2}|1000
 {quantifier} = [\*\+\?]|\{\q{nat}(,\q{nat}?)?\}
 {rg} = \q{rg-seq}(\|\q{rg-seq})*
-{rg-atom} = \q{class-atom}|\(\q{rg}\)
+{rg-atom} = \q{class-atom}|\$|\(\?!\q{rg}\)|\(\?=\q{rg}\)|\(\q{rg}\)
 {rg-expr} = \q{rg-atom}\q{quantifier}?
 {rg-seq} = \q{rg-expr}*
 -}
 saratiRegGrammar :: Grammatical Char p => p SaratiReg SaratiReg
-saratiRegGrammar = _SaratiReg >~ ruleRec "rg" (\rg ->
+saratiRegGrammar = _SaratiReg >~ rgExprG
+
+eofP :: Prism' (RegEx Char rule) ()
+eofP = prism' (const eof) $ \case
+  NotFollowedBy (Class cls) | cls == anyToken -> Just ()
+  _ -> Nothing
+
+followedP :: Prism' (RegEx Char rule) (RegEx Char Void)
+followedP = prism' followedBy $ \case
+  NotFollowedBy (NotFollowedBy r) -> Just r
+  _ -> Nothing
+
+notFollowedP :: Prism' (RegEx Char rule) (RegEx Char Void)
+notFollowedP = prism' notFollowedBy $ \case
+  NotFollowedBy (Class cls) | cls == anyToken -> Nothing
+  NotFollowedBy (NotFollowedBy _) -> Nothing
+  NotFollowedBy r -> Just r
+  _ -> Nothing
+
+rgExprG :: Grammatical Char p => p (RegEx Char Void) (RegEx Char Void)
+rgExprG = ruleRec "rg" (\rg ->
   let
     altG = iso alternativesOf (foldr1 (>|<))
       >~ sepWith "|" (atLeast 1) seqG
@@ -1055,6 +1076,9 @@ saratiRegGrammar = _SaratiReg >~ ruleRec "rg" (\rg ->
       iso splitQuant applyQuant >~ atomG >*< optionalP quantifierG
     atomG = rule "rg-atom" $ orP
       [ _Class >? classG
+      , eofP >? terminal "$"
+      , notFollowedP >? terminal "(?!" >* rg *< terminal ")"
+      , followedP >? terminal "(?=" >* rg *< terminal ")"
       , terminal "(" >* rg *< terminal ")"
       ]
   in altG)
@@ -1070,6 +1094,9 @@ cfgExprG = ruleRec "cfg-rhs" (\rhs ->
     atomG = rule "cfg-atom" $ orP
       [ _NonTerminal >? terminal "\\q" >* nonterminalG
       , _Class >? classG
+      , eofP >? terminal "$"
+      , notFollowedP >? terminal "(?!" >* rgExprG *< terminal ")"
+      , followedP >? terminal "(?=" >* rgExprG *< terminal ")"
       , terminal "(" >* rhs *< terminal ")"
       ]
   in altG)
@@ -1090,7 +1117,7 @@ charG = rule "char" $
     charEscapeG = rule "char-escape" $
       oneOf charsReserved >|< charSpecialG
 
-    charsReserved = "()*+?[\\]^{|}"
+    charsReserved = "$()*+?[\\]^{|}"
 
     charSpecialG = rule "char-special" $ orP
       [ only c >? terminal [e] | (c, e) <- zip "\a\t\n\v\f\r" "atnvfr" ]
@@ -1132,12 +1159,12 @@ That means that it can generate a self-hosted definition.
 \q{cfg}
 {cat} = Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
 {cfg} = \q{cfg-rhs}(\n\q{rule-def})*\n?
-{cfg-atom} = \\q\q{rule-name}|\q{class-atom}|\(\q{cfg-rhs}\)
+{cfg-atom} = \\q\q{rule-name}|\q{class-atom}|\$|\(\?!\q{rg}\)|\(\?=\q{rg}\)|\(\q{cfg-rhs}\)
 {cfg-expr} = \q{cfg-atom}\q{quantifier}?
 {cfg-rhs} = \q{cfg-seq}(\|\q{cfg-seq})*
 {cfg-seq} = \q{cfg-expr}*
-{char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Zl|Zp|Cc|Cf|Cs}]|\\\q{char-escape}
-{char-escape} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-special}
+{char} = [^\$\(\)\*\+\?\[\\\]\^\{\|\}\P{Zl|Zp|Cc|Cf|Cs}]|\\\q{char-escape}
+{char-escape} = [\$\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-special}
 {char-special} = [afnrtv]|x\{\q{hex-code}\}
 {class-atom} = \q{char}|\[\q{char}*\]|\q{class-cat}|\[\^\q{char}*\q{class-cat}?\]
 {class-cat} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
@@ -1147,6 +1174,10 @@ That means that it can generate a self-hosted definition.
 {nat} = 0+\q{nat-nz}?|\q{nat-nz}
 {nat-nz} = [123456789][0123456789]{0,2}|1000
 {quantifier} = [\*\+\?]|\{\q{nat}(,\q{nat}?)?\}
+{rg} = \q{rg-seq}(\|\q{rg-seq})*
+{rg-atom} = \q{class-atom}|\$|\(\?!\q{rg}\)|\(\?=\q{rg}\)|\(\q{rg}\)
+{rg-expr} = \q{rg-atom}\q{quantifier}?
+{rg-seq} = \q{rg-expr}*
 {rule-def} = \q{rule-name} = \q{cfg-rhs}
 {rule-name} = \{\q{char}*\}
 -}

@@ -17,8 +17,7 @@ module Control.Lens.Grammar.Machine
   , languageSample
   , expectNext
   , unreachableRules
-  , Transducer (..)
-  , TransducerStep (..)
+  , Transducer
   ) where
 
 import Control.Lens
@@ -52,14 +51,14 @@ instance Categorized token
       where
         (n, chart) = prefixGen et word
 instance (name ~ String, Categorized token)
-  => Matching [token] (Bnf name (RegEx token String)) where
+  => Matching [token] (Bnf name (RegEx token String) (RegEx token String)) where
     word =~ bnf = word =~ transducer bnf
 instance Categorized token
   => Matching [token] (RegEx token String) where
-    word =~ pattern = word =~ liftBnf0 pattern
+    word =~ pattern = word =~ transducer (pure pattern)
 instance Categorized token
   => Matching [token] (RegEx token Void) where
-    word =~ pattern = word =~ liftBnf0 (vacuous @_ @String pattern)
+    word =~ pattern = word =~ transducer (pure (vacuous pattern))
 instance Matching s (APrism s t a b) where
   word =~ pattern = is pattern word
 
@@ -70,13 +69,13 @@ T = (Σ, Δ, Q, I ⊆ Q, F ∈ Q, transition ⊆ Q × (Σ ∪ ∆) × Q, output 
 @
 
 * @Σ@ is a (possibly infinite) set of terminal token classes, represented by t'TokenClass'es.
-* @Δ@ is a finite set of nonterminals, represented by the key set of `transducerRules`.
-* @Q@ is a set of states, which is represented by the key set of `transducerRelations`.
-* @I@ are initial states represented by `transducerStarts`.
-* @F@ is a final state represented by @0@.
-* @transition@ is a relation represented by `transducerRelations`
-  with `TransitionTokenClass` and `TransitionNonTerminal` transitions.
-* @output@ is a relation represented by `transducerRelations` with `EmitNonTerminal` outputs.
+* @Δ@ is a finite set of nonterminals, the names of rules.
+* @Q@ is a finite set of states.
+* @I@ are the initial states, of the starting rule.
+* @F@ is a final state.
+* @transition@ is a relation of token class, nonterminal & lookahead
+transitions.
+* @output@ is a relation of states which complete nonterminals.
 -}
 data Transducer token = Transducer
   { transducerRelations :: IntMap (TransducerStep token)
@@ -90,6 +89,7 @@ data Transducer token = Transducer
 data TransducerStep token
   = TransitionTokenClass (TokenClass token) IntSet
   | TransitionNonTerminal String IntSet
+  | TransitionNotFollowedBy (Transducer token) IntSet
   | EmitNonTerminal String
 
 {- | Compile a `RegEx`tended t'Bnf' into a t'Transducer',
@@ -104,7 +104,8 @@ A transducer is a form of finite state machine
 that can be run in various ways like
 `=~`, `expectNext`, `languageSample`, `parseForest` & `unreachableRules`.
 -}
-transducer :: Bnf String (RegEx token String) -> Transducer token
+transducer
+  :: Bnf String (RegEx token String) (RegEx token String) -> Transducer token
 transducer (Bnf start rules) = Transducer
   { transducerRelations = IntMap.fromList allStates
   , transducerRules = Map.fromList
@@ -132,6 +133,7 @@ transducer (Bnf start rules) = Transducer
         | otherwise -> lo <= 0 || rexNullable nm x
       Alternate x y zs -> any (rexNullable nm) (x : y : zs)
       Class _ -> False
+      NotFollowedBy _ -> False
 
     ruleNames = Map.keys rules
 
@@ -229,6 +231,17 @@ transducer (Bnf start rules) = Transducer
               , nextId + 1
               , False
               )
+        NotFollowedBy inner ->
+          ( IntSet.singleton nextId
+          , [ ( nextId
+              , TransitionNotFollowedBy
+                  (transducer (Bnf (vacuous inner) Map.empty))
+                  dests
+              )
+            ]
+          , nextId + 1
+          , False
+          )
         Alternate rex0 rex1 rexes ->
           let
             rest = case rexes of
@@ -293,6 +306,18 @@ parseForest et word = (concat (itemForests Set.empty Nothing 0 acceptedLen 0), d
             insertEdges (caller, origins, name) dests acc
           _ -> acc
 
+    laBack = IntMap.fromList
+      [ (pos, IntMap.foldrWithKey (step pos) IntMap.empty (itemsAt pos))
+      | pos <- [0 .. acceptedLen]
+      ]
+      where
+        step pos prevState origins acc =
+          case IntMap.lookup prevState relations of
+            Just (TransitionNotFollowedBy innerEt dests)
+              | not (matchesAnyPrefix innerEt (drop pos word)) ->
+                  insertEdges (prevState, origins) dests acc
+            _ -> acc
+
     ruleFinals = IntMap.foldrWithKey finalStates Map.empty relations
     finalStates stateId step acc = case step of
       EmitNonTerminal name -> Map.insert name stateId acc
@@ -305,7 +330,8 @@ parseForest et word = (concat (itemForests Set.empty Nothing 0 acceptedLen 0), d
 
     itemForests guards entry origin end stateId
       | Set.member itemKey guards = []
-      | otherwise = baseForests <> scannedForests <> completedForests
+      | otherwise =
+          baseForests <> scannedForests <> lookaheadForests <> completedForests
       where
         itemKey = Left (entry, origin, end, stateId)
         guards' = Set.insert itemKey guards
@@ -323,6 +349,13 @@ parseForest et word = (concat (itemForests Set.empty Nothing 0 acceptedLen 0), d
               , let prev = end - 1
               , forest <- itemForests guards' entry origin prev prevState
               ]
+
+        lookaheadForests =
+          [ forest
+          | (prevState, origins) <- edgesAt laBack end stateId
+          , IntSet.member origin origins
+          , forest <- itemForests guards' entry origin end prevState
+          ]
 
         completedForests =
           [ prefix <> [subtree]
@@ -351,42 +384,136 @@ parseForest et word = (concat (itemForests Set.empty Nothing 0 acceptedLen 0), d
             | subtrees <- itemForests guards' (Just name) start end finalState
             ]
 
+-- | How negative lookaheads are evaluated during Earley chart closure.
+data LaPolicy
+  = LaExact    -- ^ Exact remaining suffix is known (=~ and parseForest).
+  | LaMustPass -- ^ Finite prefix: lookahead passes only if inner is dead.
+  | LaMayPass  -- ^ Finite prefix: lookahead passes unless inner has matched.
+  | LaPass     -- ^ Pass every lookahead, as ε, over-approximating
+               -- (languageSample filters its sampled words by =~).
+
+-- | Three-way outcome of running a lookahead pattern against a finite prefix.
+data PrefixOutcome = PrefixMatched | PrefixDead | PrefixLive
+  deriving stock (Eq)
+
+-- | Does some prefix of the word match the transducer?
+matchesAnyPrefix
+  :: Categorized token => Transducer token -> [token] -> Bool
+matchesAnyPrefix et word = go 0 (initialChartWith et LaExact word) word
+  where
+    go j chart rest
+      | acceptsChart j chart = True
+      | otherwise = case rest of
+          [] -> False
+          x : xs
+            | IntMap.null scanned -> False
+            | otherwise -> go (j + 1) closed xs
+            where
+              scanned = scanFrom et j x chart
+              closed = closeChartAt et LaExact xs (j + 1)
+                (IntMap.insert (j + 1) scanned chart)
+
+-- | Evaluate a lookahead transducer against a finite known prefix:
+-- `PrefixMatched` iff every extension matches, `PrefixDead` iff no extension
+-- can match, and `PrefixLive` otherwise.
+evalPrefixOutcome
+  :: Categorized token => Transducer token -> [token] -> PrefixOutcome
+evalPrefixOutcome et word
+  | mustAccepts = PrefixMatched
+  | mayAlive = PrefixLive
+  | otherwise = PrefixDead
+  where
+    mustAccepts = goMust 0 (initialChartWith et LaMustPass word) word
+    goMust j chart rest
+      | acceptsChart j chart = True
+      | otherwise = case rest of
+          [] -> False
+          x : xs
+            | IntMap.null scanned -> False
+            | otherwise -> goMust (j + 1) closed xs
+            where
+              scanned = scanFrom et j x chart
+              closed = closeChartAt et LaMustPass xs (j + 1)
+                (IntMap.insert (j + 1) scanned chart)
+
+    mayAlive = goMay 0 (initialChartWith et LaMayPass word) word
+    goMay j chart rest
+      | acceptsChart j chart = True
+      | otherwise = case rest of
+          [] -> hasScannerAt et j chart
+          x : xs
+            | IntMap.null scanned -> False
+            | otherwise -> goMay (j + 1) closed xs
+            where
+              scanned = scanFrom et j x chart
+              closed = closeChartAt et LaMayPass xs (j + 1)
+                (IntMap.insert (j + 1) scanned chart)
+
+hasScannerAt :: Transducer token -> Int -> IntMap (IntMap IntSet) -> Bool
+hasScannerAt et j chart = any isScanner (IntMap.keys eJ)
+  where
+    eJ = IntMap.findWithDefault IntMap.empty j chart
+    isScanner s = case IntMap.lookup s (transducerRelations et) of
+      Just (TransitionTokenClass _ _) -> True
+      _ -> False
+
 prefixGen
   :: Categorized token
   => Transducer token
   -> [token]
   -> (Int, IntMap (IntMap IntSet))
-prefixGen et word = go 0 (initialChart et) word
+prefixGen et = prefixGenWith et LaExact
+
+prefixGenWith
+  :: Categorized token
+  => Transducer token
+  -> LaPolicy
+  -> [token]
+  -> (Int, IntMap (IntMap IntSet))
+prefixGenWith et policy word =
+  go 0 (initialChartWith et policy word) word
   where
     go j chart [] = (j, chart)
     go j chart (x : xs)
       | IntMap.null scanned = (j + 1, closed)
       | otherwise = go (j + 1) closed xs
       where
-        scanned = scanFrom j x chart
-        closed = closeChartAt et (j + 1) (IntMap.insert (j + 1) scanned chart)
+        scanned = scanFrom et j x chart
+        closed = closeChartAt et policy xs (j + 1)
+          (IntMap.insert (j + 1) scanned chart)
 
-    scanFrom j input chart = IntMap.foldrWithKey advance IntMap.empty eJ
-      where
-        eJ = IntMap.findWithDefault IntMap.empty j chart
-        advance s origs acc = case IntMap.lookup s (transducerRelations et) of
-          Just (TransitionTokenClass cls ds) | tokenClass cls input ->
-            IntSet.foldr
-              (\d -> IntMap.insertWith IntSet.union d origs) acc ds
-          _ -> acc
+scanFrom
+  :: Categorized token
+  => Transducer token
+  -> Int
+  -> token
+  -> IntMap (IntMap IntSet)
+  -> IntMap IntSet
+scanFrom et j input chart = IntMap.foldrWithKey advance IntMap.empty eJ
+  where
+    eJ = IntMap.findWithDefault IntMap.empty j chart
+    advance s origs acc = case IntMap.lookup s (transducerRelations et) of
+      Just (TransitionTokenClass cls ds) | tokenClass cls input ->
+        IntSet.foldr
+          (\d -> IntMap.insertWith IntSet.union d origs) acc ds
+      _ -> acc
 
 {- | What token is expected next?
 The scanner frontier, `expectNext` returns the t'TokenClass'
 that can be scanned next after the given input prefix.
 A `falseP` result means the current chart has no scanner transitions,
 i.e. the prefix is a dead end for recognition.
+In the presence of `Control.Lens.Grammar.BackusNaur.notFollowedBy`, lookaheads
+decided by the prefix
+are enforced exactly; those still live at the end of the prefix are
+over-approximated soundly since tokens beyond the prefix are unknown.
 -}
 expectNext
   :: Categorized token
   => Transducer token -> [token] {- ^ prefix -} -> TokenClass token
 expectNext et word = anyP fst (scanClassOptions et n chart)
   where
-    (n, chart) = prefixGen et word
+    (n, chart) = prefixGenWith et LaMayPass word
 
 {- |
 Rule names that can never be entered from the start
@@ -408,6 +535,7 @@ unreachableRules et =
 
     step s (acc, cs) = case IntMap.lookup s (transducerRelations et) of
       Just (TransitionTokenClass _ ds) -> (acc <> ds, cs)
+      Just (TransitionNotFollowedBy _ ds) -> (acc <> ds, cs)
       Just (TransitionNonTerminal name ds) ->
         let firsts = maybe IntSet.empty fst (Map.lookup name (transducerRules et))
         in (acc <> ds <> firsts, Set.insert name cs)
@@ -415,12 +543,21 @@ unreachableRules et =
       Nothing -> (acc, cs)
 
 {- |
-`languageSample` lazily produces all words in a language from shortest to longest.
+`languageSample` lazily produces words in a language from shortest to longest.
 However since t'TokenClass'es can resolve to infinite sets of tokens,
 and the relevant case of `Char` tokens while not infinite is huge,
 it samples tokens in an `Applicative` `Tokenized` functor.
 Tokens are `Bounded` & `Enum`, to tell which classes have any,
 since the others have no words.
+
+Lookaheads, by `Control.Lens.Grammar.BackusNaur.notFollowedBy`,
+are decided by a word's tokens, rather than by their classes.
+So words are sampled as if lookaheads always pass,
+& the sampled words which fail them are filtered out by `=~`,
+so that every word sampled satisfies `=~`.
+Since filtered words aren't resampled, and filtering may leave
+only finitely many words, as of @a*(?!a)a@, which has none,
+taking more words than lookaheads leave doesn't terminate.
 -}
 languageSample
   :: ( Bounded token, Enum token
@@ -428,8 +565,14 @@ languageSample
      )
   => Transducer token -- ^ transducer
   -> f [[token]]
-languageSample transducer0 = sequenceA (fmap sampleWord classWords)
+languageSample transducer0 =
+  (if lookahead then filter (=~ transducer0) else id)
+    <$> sequenceA (fmap sampleWord classWords)
   where
+
+    lookahead = any
+      (\case TransitionNotFollowedBy _ _ -> True; _ -> False)
+      (transducerRelations transducer0)
 
     -- States which lead to no word would be searched without end.
     et = transducer0
@@ -477,6 +620,7 @@ productiveStates et = grow (IntSet.singleton 0)
         leadOn = not . IntSet.disjoint states
         leads = \case
           TransitionTokenClass _ ds -> leadOn ds
+          TransitionNotFollowedBy _ ds -> leadOn ds
           TransitionNonTerminal name ds -> leadOn ds && ruleLeads name
           EmitNonTerminal _ -> True
         ruleLeads name = case Map.lookup name (transducerRules et) of
@@ -488,9 +632,19 @@ productiveStates et = grow (IntSet.singleton 0)
       _ -> True
 
 initialChart
-  :: Transducer token
+  :: Categorized token
+  => Transducer token
   -> IntMap (IntMap IntSet)
-initialChart et = closeChartAt et 0 (IntMap.singleton 0 initialE0)
+initialChart et = initialChartWith et LaPass []
+
+initialChartWith
+  :: Categorized token
+  => Transducer token
+  -> LaPolicy
+  -> [token]
+  -> IntMap (IntMap IntSet)
+initialChartWith et policy suffix =
+  closeChartAt et policy suffix 0 (IntMap.singleton 0 initialE0)
   where
     initialE0 = IntMap.fromList
       [ (s, IntSet.singleton 0) | s <- IntSet.toList (transducerStarts et) ]
@@ -514,7 +668,9 @@ scanClassOptions
   -> IntMap (IntMap IntSet)
   -> [(TokenClass token, IntMap (IntMap IntSet))]
 scanClassOptions et j chart =
-  [ (cls, closeChartAt et (j + 1) (IntMap.insert (j + 1) scanned chart))
+  [ ( cls
+    , closeChartAt et LaPass [] (j + 1) (IntMap.insert (j + 1) scanned chart)
+    )
   | (cls, scanned) <- Map.toAscList grouped
   ]
   where
@@ -530,15 +686,25 @@ scanClassOptions et j chart =
       _ -> acc
 
 closeChartAt
-  :: Transducer token
+  :: Categorized token
+  => Transducer token
+  -> LaPolicy
+  -> [token]
   -> Int
   -> IntMap (IntMap IntSet)
   -> IntMap (IntMap IntSet)
-closeChartAt et j initialChart0 = loop initialWork initialChart0 IntMap.empty
+closeChartAt et policy suffix j initialChart0 =
+  loop initialWork initialChart0 IntMap.empty Set.empty
   where
     initialEJ = IntMap.findWithDefault IntMap.empty j initialChart0
     initialWork =
       [ (s, i) | (s, os) <- IntMap.toList initialEJ, i <- IntSet.toList os ]
+
+    laPasses innerEt = case policy of
+      LaExact -> not (matchesAnyPrefix innerEt suffix)
+      LaMustPass -> evalPrefixOutcome innerEt suffix == PrefixDead
+      LaMayPass -> evalPrefixOutcome innerEt suffix /= PrefixMatched
+      LaPass -> True
 
     -- For fixed i < j, E_i does not change while closing E_j. Cache an index
     -- from nonterminal name to caller origins/continuations to speed completion.
@@ -547,30 +713,44 @@ closeChartAt et j initialChart0 = loop initialWork initialChart0 IntMap.empty
     -- Value: list of (caller origins, continuation destinations)
 
     -- Earley closure at E_j: apply predict/complete until fixed point.
-    loop [] chart _ = chart
-    loop ((s, i) : rest) chart callerCache = case IntMap.lookup s (transducerRelations et) of
-      Just (TransitionNonTerminal name ds) ->
-        let
-          (firsts, isNull) = Map.findWithDefault
-            (IntSet.empty, False) name (transducerRules et)
-          predItems = [(f, j) | f <- IntSet.toList firsts]
-          nullItems =
-            if isNull then [(d, i) | d <- IntSet.toList ds] else []
-          (chart', new) = addEarleyItems (predItems <> nullItems) chart
-        in loop (new <> rest) chart' callerCache
-      Just (EmitNonTerminal name) ->
-        let
-          (ixed, callerCache') = callerEntries i chart callerCache
-          callerRows = Map.findWithDefault [] name ixed
-          completions =
-            [ (d, i')
-            | (os, ds) <- callerRows
-            , i' <- IntSet.toList os
-            , d <- IntSet.toList ds
-            ]
-          (chart', new) = addEarleyItems completions chart
-        in loop (new <> rest) chart' callerCache'
-      _ -> loop rest chart callerCache
+    -- nullAtJ tracks rules that completed empty at j (e.g. via lookahead)
+    -- so later predictions of the same rule at j still advance their callers.
+    loop [] chart _ _ = chart
+    loop ((s, i) : rest) chart callerCache nullAtJ =
+      case IntMap.lookup s (transducerRelations et) of
+        Just (TransitionNotFollowedBy innerEt ds) ->
+          let
+            laItems =
+              if laPasses innerEt
+                then [(d, i) | d <- IntSet.toList ds]
+                else []
+            (chart', new) = addEarleyItems laItems chart
+          in loop (new <> rest) chart' callerCache nullAtJ
+        Just (TransitionNonTerminal name ds) ->
+          let
+            (firsts, isNull) = Map.findWithDefault
+              (IntSet.empty, False) name (transducerRules et)
+            predItems = [(f, j) | f <- IntSet.toList firsts]
+            nullItems =
+              if isNull || Set.member name nullAtJ
+                then [(d, i) | d <- IntSet.toList ds]
+                else []
+            (chart', new) = addEarleyItems (predItems <> nullItems) chart
+          in loop (new <> rest) chart' callerCache nullAtJ
+        Just (EmitNonTerminal name) ->
+          let
+            nullAtJ' = if i == j then Set.insert name nullAtJ else nullAtJ
+            (ixed, callerCache') = callerEntries i chart callerCache
+            callerRows = Map.findWithDefault [] name ixed
+            completions =
+              [ (d, i')
+              | (os, ds) <- callerRows
+              , i' <- IntSet.toList os
+              , d <- IntSet.toList ds
+              ]
+            (chart', new) = addEarleyItems completions chart
+          in loop (new <> rest) chart' callerCache' nullAtJ'
+        _ -> loop rest chart callerCache nullAtJ
 
     callerEntries i chart callerCache
       -- E_j mutates during closure, so do not cache index for i == j.

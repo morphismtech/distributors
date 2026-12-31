@@ -19,7 +19,6 @@ module Control.Lens.Grammar.RegEx
 
 import Control.Lens.Grammar.Symbol
 import Control.Lens.Grammar.Token
-import Control.Lens.Grammar.Try
 import Data.Foldable (asum)
 import Data.List (nub, tails)
 import Data.Maybe (listToMaybe)
@@ -27,6 +26,7 @@ import Data.MemoTrie
 import Data.Monoid.Disjunctive
 import Data.Profunctor
 import qualified Data.Set as Set
+import Data.Void (Void)
 import GHC.Generics
 
 {- | The `RegEx`pression type forms the prototypical `KleeneStarAlgebra`.
@@ -50,6 +50,9 @@ data RegEx token rule
   | KleenePlus (RegEx token rule)
   | KleeneQuant Int (Maybe Int) (RegEx token rule)
   | Class (TokenClass token)
+  -- | A negative lookahead, as normalized by
+  -- `Control.Lens.Grammar.BackusNaur.notFollowedBy`.
+  | NotFollowedBy (RegEx token Void)
 
 -- instances
 deriving stock instance Functor (RegEx token)
@@ -72,7 +75,6 @@ instance (Categorized token, Eq rule)
     terminal = sequenced . map token
 instance NonTerminalSymbol (RegEx token String) where
   nonTerminal = NonTerminal
-instance Tried (RegEx token rule)
 instance Categorized token => Tokenized token (RegEx token rule) where
   tokenClass = Class
 instance (Categorized token, Eq rule) => Monoid (RegEx token rule) where
@@ -99,17 +101,22 @@ instance (Categorized token, Eq rule)
   => KleeneStarAlgebra (RegEx token rule) where
     optK (Class cls) | isFailClass cls = mempty
     optK SeqEmpty = mempty
+    optK (NotFollowedBy _) = mempty
     optK (KleenePlus rex) = starK rex
     optK rex@(KleeneStar _) = rex
     optK rex@(KleeneOpt _) = rex
     optK (KleeneQuant 1 (Just hi) rex) = KleeneQuant 0 (Just hi) rex
     optK rex@(KleeneQuant 0 _ _) = rex
+    optK (Alternate x y zs)
+      | any isNotFollowedBy (x : y : zs) = alternated (SeqEmpty : x : y : zs)
     optK rex = KleeneOpt rex
     starK (Class cls) | isFailClass cls = mempty
     starK SeqEmpty = mempty
+    starK (NotFollowedBy _) = mempty
     starK rex = KleeneStar rex
     plusK (Class cls) | isFailClass cls = falseP
     plusK SeqEmpty = mempty
+    plusK rex@(NotFollowedBy _) = rex
     plusK rex = KleenePlus rex
     quantK lo hi rex
       | lo < 0 = quantK 0 hi rex
@@ -121,6 +128,7 @@ instance (Categorized token, Eq rule)
       | lo == 1, hi == Just 1 = rex
       | SeqEmpty <- rex = mempty
       | Class cls <- rex, isFailClass cls = if lo == 0 then mempty else falseP
+      | NotFollowedBy _ <- rex = if lo == 0 then mempty else rex
       | otherwise = KleeneQuant lo hi rex
 instance (Categorized token, HasTrie token, Eq rule, HasTrie rule)
   => HasTrie (RegEx token rule) where
@@ -134,6 +142,7 @@ instance (Categorized token, HasTrie token, Eq rule, HasTrie rule)
       , kleenePlusTrie :: RegEx token rule :->: b
       , kleeneQuantTrie :: (Int, Maybe Int, RegEx token rule) :->: b
       , classTrie :: ([token], [([token], Either Int [Int])]) :->: b
+      , notFollowedByTrie :: RegEx token Void :->: b
       }
     trie f = RegExTrie
       { seqEmptyTrie = f mempty
@@ -145,6 +154,7 @@ instance (Categorized token, HasTrie token, Eq rule, HasTrie rule)
       , kleenePlusTrie = trie (f . plusK)
       , kleeneQuantTrie = trie (\(lo, hi, x) -> f (quantK lo hi x))
       , classTrie = trie (f . Class . fromClassKey)
+      , notFollowedByTrie = trie (f . NotFollowedBy)
       }
     untrie rex = \case
       SeqEmpty -> seqEmptyTrie rex
@@ -156,6 +166,7 @@ instance (Categorized token, HasTrie token, Eq rule, HasTrie rule)
       KleeneOpt x -> untrie (kleeneOptTrie rex) x
       KleeneQuant lo hi x -> untrie (kleeneQuantTrie rex) (lo, hi, x)
       Class cls -> untrie (classTrie rex) (toClassKey cls)
+      NotFollowedBy inner -> untrie (notFollowedByTrie rex) inner
     enumerate rex = mconcat
       [ [(SeqEmpty, seqEmptyTrie rex)]
       , first' NonTerminal <$> enumerate (nonTerminalTrie rex)
@@ -167,7 +178,13 @@ instance (Categorized token, HasTrie token, Eq rule, HasTrie rule)
       , first' (\(lo, hi, x) -> KleeneQuant lo hi x)
           <$> enumerate (kleeneQuantTrie rex)
       , first' (Class . fromClassKey) <$> enumerate (classTrie rex)
+      , first' NotFollowedBy <$> enumerate (notFollowedByTrie rex)
       ]
+
+isNotFollowedBy :: RegEx token rule -> Bool
+isNotFollowedBy = \case
+  NotFollowedBy _ -> True
+  _ -> False
 
 toClassKey
   :: Categorized token
@@ -201,8 +218,9 @@ items = \case
   rex -> [rex]
 
 {- | Items, normalized: any which fails fails, & runs of a repeated item,
-@b@, whose items are @B@, are rewritten until none apply, by
+@b@, whose items are @B@, & of lookaheads, are rewritten until none apply, by
 
+* @(?!r)(?!s)@ to @(?!r|s)@,
 * @B b*@ & @b* B@ to @b+@,
 * @b* b*@ to @b*@, & @b+ b*@ & @b* b+@ to @b+@,
 * @b+ B@ to @B b+@, & @b+ b+@ to @B b+@,
@@ -230,6 +248,10 @@ sequenced rexes
       | (n, rest) <- zip [0 ..] (init (tails xs)) ]
       where stars = starred xs
     once stars n = \case
+      -- Normalized lookahead arguments are closed under `>|<`: no fail
+      -- class, empty match, or positive lookahead, alone or alternated.
+      NotFollowedBy r : NotFollowedBy s : rest ->
+        Just (NotFollowedBy (r >|< s) : rest)
       KleeneStar b : KleeneStar b' : rest | b == b' ->
         Just (KleeneStar b : rest)
       KleenePlus b : KleeneStar b' : rest | b == b' ->
@@ -276,13 +298,18 @@ are associative.
 alternated
   :: (Categorized token, Eq rule)
   => [RegEx token rule] -> RegEx token rule
-alternated rexes =
-  (if SeqEmpty `elem` rexes then optK else id) $
-    case nub (unionTokens [rex | rex <- rexes, rex /= SeqEmpty]) of
+alternated rexes
+  | hasEmpty = optK $ case nub (unionTokens filtered) of
+      [] -> falseP
+      [rex] -> rex
+      rex0 : rex1 : rexes' -> Alternate rex0 rex1 rexes'
+  | otherwise = case nub (unionTokens rexes) of
       [] -> falseP
       [rex] -> rex
       rex0 : rex1 : rexes' -> Alternate rex0 rex1 rexes'
   where
+    hasEmpty = SeqEmpty `elem` rexes
+    filtered = [rex | rex <- rexes, rex /= SeqEmpty, not (isNotFollowedBy rex)]
     unionTokens xs = case [cls | Class cls <- xs] of
       [] -> xs
       classes -> placeFirst (Class (foldr1 (>|<) classes)) xs

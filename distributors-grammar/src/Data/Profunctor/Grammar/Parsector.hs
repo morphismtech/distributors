@@ -27,11 +27,12 @@ import Control.Category
 import Data.Function (fix)
 import Control.Lens
 import Control.Lens.Grammar.BackusNaur
+import Control.Lens.Grammar.RegEx
 import Control.Lens.Grammar.Symbol
 import Control.Lens.Grammar.Token
-import Control.Lens.Grammar.Try
 import Control.Lens.PartialIso
 import Control.Monad
+import Data.List (sortOn, unfoldr)
 import Data.Monoid.Disjunctive
 import Data.Profunctor
 import Data.Profunctor.Unsafe ((#.), (.#))
@@ -39,7 +40,10 @@ import Data.Profunctor.Distributor
 import Data.Profunctor.Monoidal.Cocartesian
 import Data.Profunctor.Filtrator
 import Data.Profunctor.Monoidal
+import qualified Data.Set as Set
+import Data.Set (Set)
 import Data.Tree
+import Data.Void (Void)
 import GHC.Exts
 import Prelude hiding (id, (.))
 import Witherable (Filterable (..))
@@ -59,23 +63,44 @@ parsecP
   => Parsector s a b
   -> s -- ^ input stream
   -> ParsecState s b
-parsecP p s = runParsector p id (ParsecState False 0 s mempty Nothing)
+parsecP p s = runParsector p id (ParsecState False 0 s mempty [] Nothing)
 
 {- | Run t'Parsector' as a printer: given a syntax value @a@ and
 an input stream, append tokens to @s@ left to right,
 returning a t'ParsecState' whose `parsecResult` is
 `Nothing` on failure or `Just` a successful output syntax value,
 in which case, `parsecStream` is the output stream.
+Any `notFollowedBy` assertions recorded during printing are verified
+against the emitted output before returning.
 Print to a stream with a constant time `snoc`, like a
 @Data.Sequence.Seq@, since a list's `snoc` is linear,
 making printing to a `String` quadratic. -}
 unparsecP
-  :: Categorized (Item s)
+  :: (Categorized (Item s), Cons s s (Item s) (Item s))
   => Parsector s a b
   -> a -- ^ input syntax
   -> s -- ^ input stream
   -> ParsecState s b
-unparsecP p a s = runParsector p id (ParsecState False 0 s mempty (Just a))
+unparsecP p a s0 = case parsecResult st of
+  Just _ | Just (off, rex) <- violated 0 printed checks -> st
+    { parsecOffset = off
+    , parsecFailure = ParsecFailure falseP (Set.singleton rex) []
+    , parsecChecks = []
+    , parsecResult = Nothing
+    }
+  _ -> st {parsecChecks = []}
+  where
+    st = runParsector p id (ParsecState False 0 s0 mempty [] (Just a))
+    printed =
+      drop (length (unfoldr uncons s0)) (unfoldr uncons (parsecStream st))
+    checks = sortOn fst (reverse (parsecChecks st))
+    -- the first check followed by its lookahead, in one pass of the printed
+    violated _ _ [] = Nothing
+    violated offset toks ((off, rex) : rest)
+      | followedBy rex toks' = Just (off, rex)
+      | otherwise = violated off toks' rest
+      where
+        toks' = drop (fromIntegral (off - offset)) toks
 
 {- | t'ParsecState' is both the input and output type of the
 underlying function inside t'Parsector'.
@@ -105,6 +130,11 @@ data ParsecState s a = ParsecState
     `<|>` and `>>=` propagate and merge this field to preserve
     expected-token reporting on downstream failures.
     -}
+  , parsecChecks :: [(Word, RegEx (Item s) Void)]
+    {- ^ Deferred `notFollowedBy` checks recorded at their `parsecOffset`
+    during left-to-right printing and verified by `unparsecP`. Always empty
+    during parsing (`parsecP`).
+    -}
   , parsecResult :: Maybe a
     {- ^
     As input, `Nothing` means parse mode and
@@ -128,6 +158,11 @@ data ParsecFailure s = ParsecFailure
     In case of a parse failure, contrast with the actual `parsecStream`,
     which is either unexpectedly empty or begins with an unexpected token.
     -}
+  , parsecUnexpected :: Set (RegEx (Item s) Void)
+    {- ^ Negative lookahead patterns that matched unexpectedly at the
+    `parsecOffset`, recorded by failed `notFollowedBy` checks.
+    Under `<>`, sets are combined with `Set.union`.
+    -}
   , parsecLabels :: [Tree String]
     {- ^ Forest of `rule` labels active at the `parsecOffset`.
     Each `rule` wraps its inner labels in a new `Node`.
@@ -149,9 +184,10 @@ deriving stock instance
 deriving stock instance Categorized (Item s) => Eq (ParsecFailure s)
 deriving stock instance Categorized (Item s) => Ord (ParsecFailure s)
 instance Categorized (Item s) => Semigroup (ParsecFailure s) where
-  ParsecFailure e1 l1 <> ParsecFailure e2 l2 = ParsecFailure (e1 >|< e2) (l1 ++ l2)
+  ParsecFailure e1 u1 l1 <> ParsecFailure e2 u2 l2 =
+    ParsecFailure (e1 >|< e2) (Set.union u1 u2) (l1 ++ l2)
 instance Categorized (Item s) => Monoid (ParsecFailure s) where
-  mempty = ParsecFailure falseP []
+  mempty = ParsecFailure falseP Set.empty []
 
 -- ParsecState instances
 deriving stock instance Functor (ParsecState s)
@@ -211,7 +247,7 @@ instance
             Nothing -> replyErr)
       where
         noFailure = mempty
-        failure = ParsecFailure test []
+        failure = ParsecFailure test Set.empty []
 instance BackusNaurForm (Parsector s a b) where
   -- | Wraps inner `parsecLabels` in a new `Node name` on failure.
   -- Has no effect on success.
@@ -220,8 +256,8 @@ instance BackusNaurForm (Parsector s a b) where
       case parsecResult reply of
         Nothing -> reply
           { parsecFailure =
-              let ParsecFailure expect labels = parsecFailure reply
-              in ParsecFailure expect [Node name labels]
+              let ParsecFailure expect unexp labels = parsecFailure reply
+              in ParsecFailure expect unexp [Node name labels]
           }
         Just _ -> reply
   ruleRec name = rule name . fix
@@ -248,7 +284,7 @@ instance
               , parsecOffset = parsecOffset state + 1
               }
             failure = state
-              { parsecFailure = ParsecFailure (token tok) []
+              { parsecFailure = ParsecFailure (token tok) Set.empty []
               , parsecResult = Nothing
               }
           in
@@ -257,6 +293,26 @@ instance
               Nothing -> case uncons (parsecStream state) of
                 Just (tok', str') | tok' == tok -> go rest (next str')
                 _ -> failure
+instance
+  ( a ~ (), b ~ (), Categorized token, Item s ~ token, Cons s s token token
+  ) => NotFollowed token (Parsector s a b) where
+  {- | Checks the stream on parse; on print, defers a check
+  of the tokens printed after, which `unparsecP` verifies.
+  -}
+  notFollowedBy rex = case notFollowedBy rex :: RegEx token Void of
+    SeqEmpty -> pure ()
+    NotFollowedBy inner -> Parsector $ \callback query -> callback $
+      case parsecResult query of
+        Just () -> query
+          {parsecChecks = (parsecOffset query, inner) : parsecChecks query}
+        Nothing
+          | notFollowedBy inner (unfoldr uncons (parsecStream query)) -> query
+              {parsecResult = Just ()}
+          | otherwise -> query
+              { parsecFailure = ParsecFailure falseP (Set.singleton inner) []
+              , parsecResult = Nothing
+              }
+    _ -> empty
 instance
   ( Item s ~ Char
   , Cons s s Char Char, Snoc s s Char Char

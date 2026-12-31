@@ -126,14 +126,14 @@ testCtxGrammar isLL1 grammar (expectedSyntax, expectedString) = do
       let actualLooked = parsecLooked actualSyntax
       let actualFailure  = parsecFailure  actualSyntax
       actualSyntax `shouldBe`
-        (ParsecState actualLooked expectedLength "" actualFailure (Just expectedSyntax))
+        (ParsecState actualLooked expectedLength "" actualFailure [] (Just expectedSyntax))
     it ("should unparsecP to " <> expectedString <> " correctly") $ do
       let actualString = unparsecP grammar expectedSyntax ""
       let expectedLength = genericLength expectedString
       let actualLooked = parsecLooked actualString
       let actualFailure  = parsecFailure  actualString
       actualString `shouldBe`
-        (ParsecState actualLooked expectedLength expectedString actualFailure (Just expectedSyntax))
+        (ParsecState actualLooked expectedLength expectedString actualFailure [] (Just expectedSyntax))
     it ("should parse with megaparsec to " <> expectedString <> " correctly") $ do
       let megaparsec = unwrapMega (runJoker grammar)
       let actualSyntax = M.parse megaparsec "<megaparsec>" expectedString

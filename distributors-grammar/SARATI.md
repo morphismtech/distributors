@@ -52,7 +52,8 @@ and [RFC 8174] when, and only when, they appear in all capitals.
   denoted `ε`.
 - **Whole-string matching:** Matching a word `w` against a Sarati grammar tests
   whether the *entire* word belongs to the grammar's language. Sarati has no
-  implicit substring search and no start/end anchors (`^`, `$`).
+  implicit substring search and no start anchor (`^`); the end-of-input
+  assertion `$` is a zero-width lookahead equivalent to `(?![^])` (§4.1.1).
 - **Document encoding and normalization:** When stored or transmitted as bytes,
   a Sarati document **SHOULD** be encoded in UTF-8 [RFC 3629] without a
   byte-order mark.
@@ -81,10 +82,10 @@ rule names `{name}`.
 
 ### 2.1 Reserved Characters
 
-Twelve ASCII characters are **reserved** (metacharacters):
+Thirteen ASCII characters are **reserved** (metacharacters):
 
 ```
-(  )  *  +  ?  [  \  ]  ^  {  |  }
+$  (  )  *  +  ?  [  \  ]  ^  {  |  }
 ```
 
 A reserved character **MUST** be preceded by `\` when denoting itself as a
@@ -94,7 +95,7 @@ literal character.
 
 An unescaped literal character is any code point `c ∈ Σ` such that:
 
-1. `c` is not one of the twelve reserved characters (§2.1), and
+1. `c` is not one of the thirteen reserved characters (§2.1), and
 2. `c` does not belong to any of the five Unicode General Categories `Zl`
    (Line_Separator), `Zp` (Paragraph_Separator), `Cc` (Control), `Cf` (Format),
    or `Cs` (Surrogate).
@@ -120,7 +121,7 @@ are:
 
 | Form | Meaning |
 | --- | --- |
-| `\(` `\)` `\*` `\+` `\?` `\[` `\\` `\]` `\^` `\{` `\|` `\}` | The literal reserved character |
+| `\$` `\(` `\)` `\*` `\+` `\?` `\[` `\\` `\]` `\^` `\{` `\|` `\}` | The literal reserved character |
 | `\a` | Bell (`U+0007`) |
 | `\t` | Horizontal Tab (`U+0009`) |
 | `\n` | Line Feed (`U+000A`) |
@@ -260,8 +261,8 @@ The complete syntax of SaratiChar, expressed in Sarati itself:
 \q{cc}
 {cat} = Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
 {cc} = \q{class-atom}(\|\q{class-atom})*
-{char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Zl|Zp|Cc|Cf|Cs}]|\\\q{char-escape}
-{char-escape} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-special}
+{char} = [^\$\(\)\*\+\?\[\\\]\^\{\|\}\P{Zl|Zp|Cc|Cf|Cs}]|\\\q{char-escape}
+{char-escape} = [\$\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-special}
 {char-special} = [afnrtv]|x\{\q{hex-code}\}
 {class-atom} = \q{char}|\[\q{char}*\]|\q{class-cat}|\[\^\q{char}*\q{class-cat}?\]
 {class-cat} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
@@ -284,12 +285,30 @@ SaratiReg extends SaratiChar with grouping, postfix quantifiers, concatenation
 
 #### 4.1.1 Atoms
 
-An atom in SaratiReg is either:
+An atom in SaratiReg is one of:
 
-1. Any `class-atom` from Level 1 (§3.1.1–§3.1.4), or
-2. A parenthesized Regular Grammar `(α)`.
+1. Any `class-atom` from Level 1 (§3.1.1–§3.1.4),
+2. The **end-of-input assertion** `$`,
+3. A **negative lookahead** `(?!α)`, where `α` is a Regular Grammar
+   (SaratiReg),
+4. A **positive lookahead** `(?=α)`, where `α` is a Regular Grammar
+   (SaratiReg), or
+5. A parenthesized Regular Grammar `(α)`.
 
-Note that `()` is valid and denotes `{ε}`.
+Note that `()` is valid and denotes `{ε}`. Lookaheads and `$` are zero-width
+assertions (§7.1.1):
+
+- `(?!α)` matches `ε` without consuming input if and only if no prefix of the
+  remaining input matches `α`.
+- `(?=α)` matches `ε` without consuming input if and only if some prefix of the
+  remaining input matches `α`; it is equivalent to `(?!(?!α))`.
+- `$` matches `ε` without consuming input if and only if no characters remain;
+  it is equivalent to `(?![^])`.
+
+Because `α` is a SaratiReg expression, lookaheads may be nested, and in
+Level 3 (§5) `α` **MUST NOT** contain nonterminal references `\q{...}`.
+Sarati supports forward lookahead (`(?!α)`, `(?=α)`, `$`) only; it has no
+lookbehind assertions (`(?<=α)`, `(?<!α)`) and no start-of-input anchor (`^`).
 
 #### 4.1.2 Quantifiers
 
@@ -340,7 +359,8 @@ denote `⟦a⟧ ∪ {ε}` (equivalent to `a?`), and `|` denotes `{ε}`.
 
 From tightest to loosest binding:
 
-1. **Atoms:** character class atoms and parenthesized expressions `(α)`
+1. **Atoms:** character class atoms, end-of-input `$`, lookaheads `(?!α)` and
+   `(?=α)`, and parenthesized expressions `(α)`
 2. **Quantifiers:** postfix `?`, `*`, `+`, `{n}`, `{n,}`, `{n,m}`
 3. **Concatenation:** juxtaposition (associative)
 4. **Alternation:** `|` (associative)
@@ -359,8 +379,8 @@ Extending the rules of §3.2, the complete syntax of SaratiReg:
 ```sarati
 \q{rg}
 {cat} = Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
-{char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Zl|Zp|Cc|Cf|Cs}]|\\\q{char-escape}
-{char-escape} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-special}
+{char} = [^\$\(\)\*\+\?\[\\\]\^\{\|\}\P{Zl|Zp|Cc|Cf|Cs}]|\\\q{char-escape}
+{char-escape} = [\$\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-special}
 {char-special} = [afnrtv]|x\{\q{hex-code}\}
 {class-atom} = \q{char}|\[\q{char}*\]|\q{class-cat}|\[\^\q{char}*\q{class-cat}?\]
 {class-cat} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
@@ -370,7 +390,7 @@ Extending the rules of §3.2, the complete syntax of SaratiReg:
 {nat} = [0123456789]+
 {quantifier} = [\*\+\?]|\{\q{nat}(,\q{nat}?)?\}
 {rg} = \q{rg-seq}(\|\q{rg-seq})*
-{rg-atom} = \q{class-atom}|\(\q{rg}\)
+{rg-atom} = \q{class-atom}|\$|\(\?!\q{rg}\)|\(\?=\q{rg}\)|\(\q{rg}\)
 {rg-expr} = \q{rg-atom}\q{quantifier}?
 {rg-seq} = \q{rg-expr}*
 ```
@@ -457,12 +477,12 @@ The complete syntax of Sarati 1.0, written as a conforming Sarati document:
 \q{cfg}
 {cat} = Lu|Ll|Lt|Lm|Lo|Mn|Mc|Me|Nd|Nl|No|Pc|Pd|Ps|Pe|Pi|Pf|Po|Sm|Sc|Sk|So|Zs|Zl|Zp|Cc|Cf|Cs|Co|Cn
 {cfg} = \q{cfg-rhs}(\n\q{rule-def})*\n?
-{cfg-atom} = \\q\q{rule-name}|\q{class-atom}|\(\q{cfg-rhs}\)
+{cfg-atom} = \\q\q{rule-name}|\q{class-atom}|\$|\(\?!\q{rg}\)|\(\?=\q{rg}\)|\(\q{cfg-rhs}\)
 {cfg-expr} = \q{cfg-atom}\q{quantifier}?
 {cfg-rhs} = \q{cfg-seq}(\|\q{cfg-seq})*
 {cfg-seq} = \q{cfg-expr}*
-{char} = [^\(\)\*\+\?\[\\\]\^\{\|\}\P{Zl|Zp|Cc|Cf|Cs}]|\\\q{char-escape}
-{char-escape} = [\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-special}
+{char} = [^\$\(\)\*\+\?\[\\\]\^\{\|\}\P{Zl|Zp|Cc|Cf|Cs}]|\\\q{char-escape}
+{char-escape} = [\$\(\)\*\+\?\[\\\]\^\{\|\}]|\q{char-special}
 {char-special} = [afnrtv]|x\{\q{hex-code}\}
 {class-atom} = \q{char}|\[\q{char}*\]|\q{class-cat}|\[\^\q{char}*\q{class-cat}?\]
 {class-cat} = \\p\{\q{cat}\}|\\P\{\q{cat}(\|\q{cat})*\}
@@ -471,6 +491,10 @@ The complete syntax of Sarati 1.0, written as a conforming Sarati document:
 {hex-nz} = 1(0\q{hex}{0,4}|[123456789ABCDEFabcdef]\q{hex}{0,3})?|[23456789ABCDEFabcdef]\q{hex}{0,4}
 {nat} = [0123456789]+
 {quantifier} = [\*\+\?]|\{\q{nat}(,\q{nat}?)?\}
+{rg} = \q{rg-seq}(\|\q{rg-seq})*
+{rg-atom} = \q{class-atom}|\$|\(\?!\q{rg}\)|\(\?=\q{rg}\)|\(\q{rg}\)
+{rg-expr} = \q{rg-atom}\q{quantifier}?
+{rg-seq} = \q{rg-expr}*
 {rule-def} = \q{rule-name} = \q{cfg-rhs}
 {rule-name} = \{\q{char}*\}
 ```
@@ -487,8 +511,12 @@ All three grammars (§3.2, §4.3, §5.5) are unambiguous:
 - Within `class-atom`, `[` followed by `^` is disjoint from `[` followed by
   `char` because `^` is reserved. Inside `[^...]`, `char*` terminates before
   `\p`, `\P`, or `]` with at most one character of lookahead past `\`.
+- Within `rg-atom` and `cfg-atom`, `$` is reserved and therefore disjoint from
+  `char` and `class-atom`.
 - Quantifiers begin with `*`, `+`, `?`, or `{`, none of which can begin a
-  following atom; stacked quantifiers are forbidden.
+  following atom; stacked quantifiers are forbidden. In particular, no `rg` or
+  `cfg-rhs` can begin with unescaped `?`, so `(?!...)`, `(?=...)`, and `(...)`
+  are pairwise disjoint (with `!` vs. `=` disambiguating after `(?`).
 - `U+000A` (`\n`) is in `Cc` and cannot appear unescaped inside any expression.
   After a `U+000A`, either `{` begins the next `rule-def` or end-of-input
   closes the optional trailing `U+000A`.
@@ -530,6 +558,7 @@ Quantifier ::= Opt                 -- ?
              | Bounded ℕ ℕ         -- {n,m}
 
 RegExpr    ::= RegClass ClassAtom
+             | RegNotFollowed RegExpr   -- (?!α), $ (= (?![^])), (?=α) (= (?!(?!α)))
              | RegQuant RegExpr Quantifier
              | RegSeq [RegExpr]    -- [] denotes ε; 2+ elements for juxtaposition
              | RegAlt (NonEmpty RegExpr)
@@ -538,7 +567,10 @@ RegExpr    ::= RegClass ClassAtom
 Parentheses `(α)` are purely concrete grouping and have no separate AST node:
 parsing flattens nested sequences and alternations, unwraps singleton
 `RegSeq [e]` and `RegAlt (e :| [])` to `e`, and drops `RegSeq []` inside a
-non-empty `RegSeq`.
+non-empty `RegSeq`. Likewise, `$` parses to
+`RegNotFollowed (RegClass (NotOneOf ∅ (NotAsIn ∅)))` (identical to `(?![^])`),
+and `(?=α)` parses to `RegNotFollowed (RegNotFollowed α)` (identical to
+`(?!(?!α))`).
 
 ### 6.3 Level 3: Context-Free Grammars (`Cfg`)
 
@@ -547,6 +579,7 @@ Name    ::= [Σ]
 
 CfgExpr ::= CfgClass ClassAtom
           | NonTerminal Name       -- \q{name}
+          | CfgNotFollowed RegExpr -- (?!α), $ (= (?![^])), (?=α) (= (?!(?!α)))
           | CfgQuant CfgExpr Quantifier
           | CfgSeq [CfgExpr]       -- [] denotes ε
           | CfgAlt (NonEmpty CfgExpr)
@@ -611,46 +644,66 @@ commutativity (`α|β ≡ β|α`), idempotence (`α|α ≡ α`), or rule-unfoldi
 
 #### 7.1.1 Reference Language Semantics (`Lang`)
 
-Formally, the reference language semantics `⟦-⟧ : CfgExpr → (Env → 𝒫(Σ*))` is
-defined relative to a total rule environment `ρ : Name → 𝒫(Σ*)`:
+Because negative lookahead `(?!α)` inspects the remaining suffix after a
+matched substring, the reference semantics is defined as a **contextual
+matching relation** `P(e)(ρ) ⊆ Σ* × Σ*` relative to a total rule environment
+`ρ : Name → 𝒫(Σ* × Σ*)`, where `(u, v) ∈ P(e)(ρ)` means that `e` matches `u`
+when immediately followed by the suffix `v`:
 
 - **Level 1 (Character Classes, lifted to length-1 strings):**
-  - `⟦OneOf S⟧(ρ) = S`
-  - `⟦NotOneOf S (AsIn C)⟧(ρ) = (Σ \ S) ∩ {c ∈ Σ | cat(c) = C}`
-  - `⟦NotOneOf S (NotAsIn T)⟧(ρ) = (Σ \ S) ∩ {c ∈ Σ | cat(c) ∉ T}`
-  - `⟦ClassOr (a₁ :| [a₂, ..., aₖ])⟧(ρ) = ⋃_{i=1}^k ⟦aᵢ⟧(ρ)`
+  - `P(OneOf S)(ρ) = {(c, v) | c ∈ S, v ∈ Σ*}`
+  - `P(NotOneOf S (AsIn C))(ρ) = {(c, v) | c ∈ Σ \ S, cat(c) = C, v ∈ Σ*}`
+  - `P(NotOneOf S (NotAsIn T))(ρ) = {(c, v) | c ∈ Σ \ S, cat(c) ∉ T, v ∈ Σ*}`
+  - `P(ClassOr (a₁ :| [a₂, ..., aₖ]))(ρ) = ⋃_{i=1}^k P(aᵢ)(ρ)`
 
 - **Level 2 (Regular Grammars):**
-  - `⟦RegSeq []⟧(ρ) = {ε}`
-  - `⟦RegSeq [e₁, ..., eₖ]⟧(ρ) = {w₁...wₖ | wᵢ ∈ ⟦eᵢ⟧(ρ)}`
-  - `⟦RegAlt (e₁ :| [e₂, ..., eₖ])⟧(ρ) = ⋃_{i=1}^k ⟦eᵢ⟧(ρ)`
-  - `⟦RegQuant α Opt⟧(ρ) = ⟦α⟧(ρ) ∪ {ε}`
-  - `⟦RegQuant α Star⟧(ρ) = ⋃_{k ≥ 0} ⟦α⟧(ρ)^k`
-  - `⟦RegQuant α Plus⟧(ρ) = ⋃_{k ≥ 1} ⟦α⟧(ρ)^k`
-  - `⟦RegQuant α (Exact n)⟧(ρ) = ⟦α⟧(ρ)^n` (with `L^0 = {ε}`)
-  - `⟦RegQuant α (AtLeast n)⟧(ρ) = ⋃_{k ≥ n} ⟦α⟧(ρ)^k`
-  - `⟦RegQuant α (Bounded n m)⟧(ρ) = ⋃_{k = n}^{m} ⟦α⟧(ρ)^k`
+  - `P(RegNotFollowed α)(ρ) = {(ε, v) | ¬∃u₁, u₂. v = u₁u₂ ∧ (u₁, u₂) ∈ P(α)(⊥)}`
+  - `P(RegSeq [])(ρ) = {(ε, v) | v ∈ Σ*}`
+  - `P(RegSeq [e₁, e₂])(ρ) = {(u₁u₂, v) | (u₁, u₂v) ∈ P(e₁)(ρ) ∧ (u₂, v) ∈ P(e₂)(ρ)}`
+    (generalized associatively to `k ≥ 2` items)
+  - `P(RegAlt (e₁ :| [e₂, ..., eₖ]))(ρ) = ⋃_{i=1}^k P(eᵢ)(ρ)`
+  - `P(RegQuant α Opt)(ρ) = P(α)(ρ) ∪ {(ε, v) | v ∈ Σ*}`
+  - `P(RegQuant α Star)(ρ) = ⋃_{k ≥ 0} P(α)(ρ)^k`
+  - `P(RegQuant α Plus)(ρ) = ⋃_{k ≥ 1} P(α)(ρ)^k`
+  - `P(RegQuant α (Exact n))(ρ) = P(α)(ρ)^n` (with `R^0 = {(ε, v) | v ∈ Σ*}`
+    and `R^{k+1} = R · R^k` under contextual concatenation)
+  - `P(RegQuant α (AtLeast n))(ρ) = ⋃_{k ≥ n} P(α)(ρ)^k`
+  - `P(RegQuant α (Bounded n m))(ρ) = ⋃_{k = n}^{m} P(α)(ρ)^k`
 
 - **Level 3 (Context-Free Grammars):**
-  - `⟦NonTerminal N⟧(ρ) = ρ(N)`
+  - `P(NonTerminal N)(ρ) = ρ(N)`
+  - `P(CfgNotFollowed α)(ρ) = P(RegNotFollowed α)(⊥)` (nonterminals are
+    absent from `α`, so `P(CfgNotFollowed α)` does not depend on `ρ`)
   - Given `G = Cfg start R`, define the monotone operator
-    `F_R : (Name → 𝒫(Σ*)) → (Name → 𝒫(Σ*))` by:
-    - `F_R(ρ)(N) = ⟦R(N)⟧(ρ)` if `N ∈ dom(R)`
+    `F_R : (Name → 𝒫(Σ* × Σ*)) → (Name → 𝒫(Σ* × Σ*))` by:
+    - `F_R(ρ)(N) = P(R(N))(ρ)` if `N ∈ dom(R)`
     - `F_R(ρ)(N) = ∅` if `N ∉ dom(R)`
-  - Since `(Name → 𝒫(Σ*), ⊆)` is a complete lattice and every grammar
-    operation is monotone (in fact Scott-continuous), `F_R` has a unique
-    **least fixed point** `ρ* = lfp(F_R) = ⋃_{k ≥ 0} F_R^k(⊥)` [Tarski 1955].
-  - The language of `G` is `⟦G⟧_Lang = ⟦start⟧(ρ*)`.
+  - Since `(Name → 𝒫(Σ* × Σ*), ⊆)` is a complete lattice and every grammar
+    operation is monotone (because `CfgNotFollowed` cannot reference rules in
+    `ρ`), `F_R` has a unique **least fixed point**
+    `ρ* = lfp(F_R) = ⋃_{k ≥ 0} F_R^k(⊥)` [Tarski 1955].
+  - The whole-string language of `G` is
+    `⟦G⟧_Lang = {w ∈ Σ* | (w, ε) ∈ P(start)(ρ*)}`.
 
-#### 7.1.2 Language Equivalence
+For expressions without negative lookahead, `(u, v) ∈ P(e)(ρ)` is independent
+of `v` and reduces to the standard language semantics `u ∈ ⟦e⟧(ρ)`.
+
+#### 7.1.2 Language Equivalence vs. Contextual Equivalence
 
 Two Sarati grammars `G₁` and `G₂` are **language-equivalent**, written
-`G₁ ≡ G₂`, if and only if `⟦G₁⟧_Lang = ⟦G₂⟧_Lang`. Language equivalence is
-decidable for SaratiChar and SaratiReg, and undecidable in general for
-Sarati.
+`G₁ ≡ G₂`, if and only if `⟦G₁⟧_Lang = ⟦G₂⟧_Lang`. They are **contextually
+equivalent**, written `G₁ ≡_ctx G₂`, if and only if
+`P(start₁)(ρ₁*) = P(start₂)(ρ₂*)` (equivalently, `G₁u ≡ G₂u` for every suffix
+`u ∈ Σ*`).
 
-Write `α ≤ β` as shorthand for `α|β ≡ β` (equivalently,
-`⟦α⟧_Lang ⊆ ⟦β⟧_Lang`).
+In the presence of negative lookahead, whole-string language equivalence `≡` is
+**not** a congruence for concatenation: `(?!a)` and `ε` both match `{ε}` as
+whole strings, yet `(?!a)a` matches `∅` while `εa` matches `{"a"}`. Contextual
+equivalence `≡_ctx` **is** a congruence for all Sarati operators. Language and
+contextual equivalence are decidable for SaratiChar and SaratiReg, and
+undecidable in general for Sarati.
+
+Write `α ≤ β` as shorthand for `α|β ≡_ctx β` (equivalently, `P(α) ⊆ P(β)`).
 
 ---
 
@@ -663,28 +716,28 @@ algebra (which are semantic operations, not Sarati surface operators):
 
 - **Join (`|`, `[]`):** associative, commutative, idempotent, identity `[]`
 - **Meet (`∧`, `[^]`):** associative, commutative, idempotent, identity `[^]`
-- **Absorption:** `α | (α ∧ β) ≡ α` and `α ∧ (α | β) ≡ α`
-- **Distributivity:** `α ∧ (β | γ) ≡ (α ∧ β) | (α ∧ γ)` and
-  `α | (β ∧ γ) ≡ (α | β) ∧ (α | γ)`
-- **Complementation:** `α | ¬α ≡ [^]`, `α ∧ ¬α ≡ []`, `¬¬α ≡ α`
-- **De Morgan:** `¬(α | β) ≡ ¬α ∧ ¬β` and `¬(α ∧ β) ≡ ¬α | ¬β`
+- **Absorption:** `α | (α ∧ β) ≡_ctx α` and `α ∧ (α | β) ≡_ctx α`
+- **Distributivity:** `α ∧ (β | γ) ≡_ctx (α ∧ β) | (α ∧ γ)` and
+  `α | (β ∧ γ) ≡_ctx (α | β) ∧ (α | γ)`
+- **Complementation:** `α | ¬α ≡_ctx [^]`, `α ∧ ¬α ≡_ctx []`, `¬¬α ≡_ctx α`
+- **De Morgan:** `¬(α | β) ≡_ctx ¬α ∧ ¬β` and `¬(α ∧ β) ≡_ctx ¬α | ¬β`
 
 #### 7.2.1 Unicode Category Partition Laws and Boolean Closure
 
 Because `𝒰` partitions `Σ`:
 
 1. **Disjointness:** `⟦\p{C₁}⟧ ∩ ⟦\p{C₂}⟧ = ∅` whenever `C₁ ≠ C₂`.
-2. **Exhaustiveness:** `⋃_{C ∈ 𝒰} ⟦\p{C}⟧ = Σ` (so `\p{Lu}|\p{Ll}|...|\p{Cn} ≡ [^]`).
+2. **Exhaustiveness:** `⋃_{C ∈ 𝒰} ⟦\p{C}⟧ = Σ` (so `\p{Lu}|\p{Ll}|...|\p{Cn} ≡_ctx [^]`).
 3. **Singleton membership:**
    - `{c} ∩ ⟦\p{C}⟧ = {c}` if `cat(c) = C`, else `∅`.
    - `{c} ∩ ⟦\P{C₁|...|Cₘ}⟧ = ∅` if `cat(c) ∈ {C₁, ..., Cₘ}`, else `{c}`.
 4. **Category negation:**
-   `\P{C₁|...|Cₘ} ≡ ⋁_{C ∈ 𝒰 \ {C₁,...,Cₘ}} \p{C}`.
+   `\P{C₁|...|Cₘ} ≡_ctx ⋁_{C ∈ 𝒰 \ {C₁,...,Cₘ}} \p{C}`.
 5. **Surface equivalences:**
-   - `[c] ≡ c`
-   - `[c₁...cₖ] ≡ c₁ | ... | cₖ` (for `k ≥ 1`)
-   - `[^\p{C}] ≡ \p{C}`
-   - `[^\P{C₁|...|Cₘ}] ≡ \P{C₁|...|Cₘ}`
+   - `[c] ≡_ctx c`
+   - `[c₁...cₖ] ≡_ctx c₁ | ... | cₖ` (for `k ≥ 1`)
+   - `[^\p{C}] ≡_ctx \p{C}`
+   - `[^\P{C₁|...|Cₘ}] ≡_ctx \P{C₁|...|Cₘ}`
    - `⟦[^X\p{C}]⟧ = ⟦[^X]⟧ ∩ ⟦\p{C}⟧`
    - `⟦[^X\P{C₁|...|Cₘ}]⟧ = ⟦[^X]⟧ ∩ ⟦\P{C₁|...|Cₘ}⟧`
 
@@ -697,29 +750,30 @@ positive character list `[...]` and finitely many `[^X]`, `[^X\p{C}]`, and
 
 ---
 
-### 7.3 Laws of SaratiReg (Kleene Algebra)
+### 7.3 Laws of SaratiReg (Kleene Algebra with Tests)
 
-Under `Lang`, Regular Grammars obey the Kozen axioms [Kozen 1994] of a
-**Kleene algebra** over `( | , [] , · , ε , * )`:
+Under contextual equivalence `≡_ctx`, Regular Grammars obey the Kozen axioms
+[Kozen 1994] of a **Kleene algebra** over `( | , [] , · , ε , * )`, extended
+with a Boolean algebra of zero-width lookahead tests:
 
 #### 7.3.1 Idempotent Semiring Laws
 
 - **Alternation (`|`, `[]`):**
-  - `(α|β)|γ ≡ α|(β|γ)`
-  - `α|β ≡ β|α`
-  - `α|α ≡ α`
-  - `α|[] ≡ α`
+  - `(α|β)|γ ≡_ctx α|(β|γ)`
+  - `α|β ≡_ctx β|α`
+  - `α|α ≡_ctx α`
+  - `α|[] ≡_ctx α`
 - **Concatenation (`·`, `ε`):**
-  - `(αβ)γ ≡ α(βγ)`
-  - `εα ≡ α ≡ αε`
-- **Annihilation:** `[]α ≡ [] ≡ α[]`
+  - `(αβ)γ ≡_ctx α(βγ)`
+  - `εα ≡_ctx α ≡_ctx αε`
+- **Annihilation:** `[]α ≡_ctx [] ≡_ctx α[]`
 - **Distributivity:**
-  - `α(β|γ) ≡ αβ|αγ`
-  - `(α|β)γ ≡ αγ|βγ`
+  - `α(β|γ) ≡_ctx αβ|αγ`
+  - `(α|β)γ ≡_ctx αγ|βγ`
 
 #### 7.3.2 Kleene Star Laws
 
-- **Unfolding:** `|αα* ≡ α*` and `|α*α ≡ α*`
+- **Unfolding:** `|αα* ≡_ctx α*` and `|α*α ≡_ctx α*`
 - **Left induction:** `αβ ≤ β  ⇒  α*β ≤ β`
 - **Right induction:** `βα ≤ β  ⇒  βα* ≤ β`
 
@@ -728,22 +782,44 @@ Under `Lang`, Regular Grammars obey the Kozen axioms [Kozen 1994] of a
 Every quantifier in SaratiReg is definable in terms of `|`, `ε`, concatenation,
 and `*`:
 
-- `α? ≡ |α ≡ α{0,1}`
-- `α* ≡ α{0,}`
-- `α+ ≡ αα* ≡ α*α ≡ α{1,}`
-- `α{0} ≡ ε` (including `[]{0} ≡ ε`)
-- `α{n+1} ≡ αα{n}`
-- `α{n,} ≡ α{n}α*`
-- `α{n,m} ≡ α{n} | α{n+1} | ... | α{m} ≡ α{n}(α?){m-n}` (for `n ≤ m`)
-- `α{n,m} ≡ []` (for `n > m`)
+- `α? ≡_ctx |α ≡_ctx α{0,1}`
+- `α* ≡_ctx α{0,}`
+- `α+ ≡_ctx αα* ≡_ctx α*α ≡_ctx α{1,}`
+- `α{0} ≡_ctx ε` (including `[]{0} ≡_ctx ε`)
+- `α{n+1} ≡_ctx αα{n}`
+- `α{n,} ≡_ctx α{n}α*`
+- `α{n,m} ≡_ctx α{n} | α{n+1} | ... | α{m} ≡_ctx α{n}(α?){m-n}` (for `n ≤ m`)
+- `α{n,m} ≡_ctx []` (for `n > m`)
 
 Useful derived identities include:
 
-- `[]* ≡ ε`, `[]? ≡ ε`, `[]+ ≡ []`
-- `()* ≡ ()+ ≡ ()? ≡ () ≡ ε`
-- `(α*)* ≡ α*`, `(α+)* ≡ α*`, `(α?)* ≡ α*`, `(α*)+ ≡ α*`, `(α+)? ≡ α*`
+- `[]* ≡_ctx ε`, `[]? ≡_ctx ε`, `[]+ ≡_ctx []`
+- `()* ≡_ctx ()+ ≡_ctx ()? ≡_ctx () ≡_ctx ε`
+- `(α*)* ≡_ctx α*`, `(α+)* ≡_ctx α*`, `(α?)* ≡_ctx α*`, `(α*)+ ≡_ctx α*`, `(α+)? ≡_ctx α*`
 
-#### 7.3.4 Layering Law (SaratiChar ↪ SaratiReg)
+#### 7.3.4 Lookahead and End-of-Input Laws (Tests)
+
+Zero-width lookahead assertions form a Boolean algebra of **tests** under
+contextual equivalence `≡_ctx`, with `⊥ = []`, `⊤ = ε`, join `|`, meet `·`
+(concatenation), and complement `(?!-)` (making SaratiReg a Kleene algebra with
+tests). End-of-input `$` and positive lookahead `(?=α)` are derived from
+negative lookahead, which acts as a contravariant monoid homomorphism from
+disjunction to concatenation:
+
+- `$ ≡_ctx (?![^])`
+- `(?=α) ≡_ctx (?!(?!α))`
+- `(?![]) ≡_ctx ε` and `(?=[]) ≡_ctx []`
+- `(?!) ≡_ctx []` and `(?=) ≡_ctx ε` (more generally, `(?!α) ≡_ctx []` and
+  `(?=α) ≡_ctx ε` whenever `α` unconditionally matches `ε`)
+- `(?!α)(?!β) ≡_ctx (?!α|β)`
+- `(?!α)(?!α) ≡_ctx (?!α)` (idempotence under concatenation)
+- `(?!α)(?=α) ≡_ctx []` and `(?!α)|(?=α) ≡_ctx ε`
+- `(?!(?=α)) ≡_ctx (?=(?!α)) ≡_ctx (?!α)` and `(?=(?=α)) ≡_ctx (?=α)`
+- `(?=$) ≡_ctx $` and `(?!$) ≡_ctx (?=[^])`
+- `(?!α)? ≡_ctx (?!α)* ≡_ctx ε`, `(?!α)+ ≡_ctx (?!α)`
+- `(?!α)| ≡_ctx |(?!α) ≡_ctx ε`
+
+#### 7.3.5 Layering Law (SaratiChar ↪ SaratiReg)
 
 For all Character Classes `α, β`:
 
@@ -755,36 +831,36 @@ For all Character Classes `α, β`:
 
 ### 7.4 Laws of Sarati (Fixed-Point Laws)
 
-Under `Lang`, Context-Free Grammars obey all Level 1 and Level 2 laws within
-their start expression and rule bodies, plus the following structural and
-fixed-point laws:
+Under contextual equivalence `≡_ctx`, Context-Free Grammars obey all Level 1
+and Level 2 laws within their start expression and rule bodies, plus the
+following structural and fixed-point laws:
 
 1. **Unfolding (Substitution):** If `{N} = α` is a rule in `G`, replacing any
-   occurrence of `\q{N}` in `G` with `(α)` yields a language-equivalent grammar
-   `G' ≡ G`.
-2. **Unbound Nonterminals:** If `N ∉ dom(R)`, then `\q{N} ≡ []`.
-3. **Least Fixed-Point Induction:** If `G` has rules `R` and languages
-   `{L_N}` satisfy `⟦R(N)⟧(L⃗) ⊆ L_N` for all `N ∈ dom(R)` (and `L_N = ∅` for
-   `N ∉ dom(R)`), then `⟦\q{N}⟧_G ⊆ L_N` for all `N`. In particular,
-   unproductive recursion collapses to failure:
+   occurrence of `\q{N}` in `G` with `(α)` yields a contextually equivalent
+   grammar `G' ≡_ctx G`.
+2. **Unbound Nonterminals:** If `N ∉ dom(R)`, then `\q{N} ≡_ctx []`.
+3. **Least Fixed-Point Induction:** If `G` has rules `R` and relations
+   `{R_N ⊆ Σ* × Σ*}` satisfy `P(R(N))(R⃗) ⊆ R_N` for all `N ∈ dom(R)` (and
+   `R_N = ∅` for `N ∉ dom(R)`), then `P(\q{N})_G ⊆ R_N` for all `N`. In
+   particular, unproductive recursion collapses to failure:
    ```sarati
    \q{loop}
    {loop} = \q{loop}
    ```
-   is language-equivalent to `[]`.
+   is contextually equivalent to `[]`.
 4. **α-Renaming:** Consistently renaming a defined rule `N` to a fresh name `M`
    (not defined or referenced in `G`) in both its definition `{N} = ...` and
-   all `\q{N}` references preserves language equivalence.
+   all `\q{N}` references preserves contextual equivalence.
 5. **Unreachable Rule Elimination:** Removing a named rule `{N} = α` that is
-   not reachable from the start expression preserves language equivalence.
-   Conversely, adding a new named rule `{N} = α` preserves language equivalence
-   provided `N` is not referenced from the start expression or any reachable
-   rule.
-6. **Rule Order Independence:** Reordering named rule lines preserves language
-   equivalence.
+   not reachable from the start expression preserves contextual equivalence.
+   Conversely, adding a new named rule `{N} = α` preserves contextual
+   equivalence provided `N` is not referenced from the start expression or any
+   reachable rule.
+6. **Rule Order Independence:** Reordering named rule lines preserves
+   contextual equivalence.
 7. **Layering Law (SaratiReg ↪ Sarati):** A Sarati document with no named rules
-   and no `\q{...}` references denotes the exact same language as its start
-   expression in SaratiReg.
+   and no `\q{...}` references denotes the exact same contextual relation as
+   its start expression in SaratiReg.
 
 ---
 
@@ -810,7 +886,7 @@ syntax (§6) to Sarati text that **SHOULD** emit the following normal form:
 1. **Characters (`char`):**
    - Unescaped literal for any non-reserved code point outside
      `{Zl, Zp, Cc, Cf, Cs}`.
-   - `\<c>` for the twelve reserved characters (§2.1).
+   - `\<c>` for the thirteen reserved characters (§2.1).
    - `\a`, `\t`, `\n`, `\v`, `\f`, `\r` for those six controls.
    - Minimal-width lowercase `\x{h}` (no leading zeros except `\x{0}`) for all
      other code points in `{Zl, Zp, Cc, Cf, Cs}`.
@@ -831,9 +907,9 @@ syntax (§6) to Sarati text that **SHOULD** emit the following normal form:
 3. **Grouping and parentheses:**
    - Emit parentheses `(α)` **if and only if**:
      - an `Alt` node appears directly inside a `Seq` node (e.g. `a(b|c)`), OR
-     - the operand of a `Quant` node is not a `ClassAtom` or `NonTerminal`:
-       specifically, an `Alt` (`(a|b)*`), a `Seq` (`()*`, `(ab)+`), or another
-       `Quant` (`(a+)*`, `(a?)?`).
+     - the operand of a `Quant` node is not a `ClassAtom`, `NotFollowed`, or
+       `NonTerminal`: specifically, an `Alt` (`(a|b)*`), a `Seq` (`()*`,
+       `(ab)+`), or another `Quant` (`(a+)*`, `(a?)?`).
 4. **Quantifiers:**
    - Decimal counts use minimal-width ASCII digits (no leading zeros except
      `0`).
@@ -844,7 +920,13 @@ syntax (§6) to Sarati text that **SHOULD** emit the following normal form:
      - `α{0}` → empty sequence (`Seq []`, printed as `""` or as `()` if
        directly quantified)
      - `α{n,m}` with `n > m` → `[]` (`OneOf ∅`)
-5. **Context-Free Grammars (`Cfg`):**
+5. **Lookahead and end-of-input assertions (`RegNotFollowed` / `CfgNotFollowed`):**
+   - `NotFollowed (RegClass (NotOneOf ∅ (NotAsIn ∅)))` (i.e. `(?![^])`) prints
+     canonically as `$`.
+   - `NotFollowed (RegNotFollowed α)` (i.e. `(?!(?!α))`) prints canonically as
+     `(?=α)`.
+   - Any other `NotFollowed α` prints as `(?!α)`.
+6. **Context-Free Grammars (`Cfg`):**
    - Emit named rules sorted in ascending lexicographical order of decoded rule
      name (by Unicode code point).
    - Emit no trailing `U+000A` in canonical string form (tools writing
@@ -884,7 +966,7 @@ sublanguage, and let `canon` normalize an AST of §6 according to §8.2(4).
 []
 [^]
 [aeiou]
-[^#$%\P{Cc}]
+[^#\$%\P{Cc}]
 \p{Lu}|\p{Ll}|\p{Nd}
 [\a\t\n\x{1b}]
 ```
@@ -932,10 +1014,12 @@ expressions should note the following intentional differences in Sarati:
 | --- | --- | --- |
 | Wildcard (any char) | `.` (usually excludes `\n`) | `[^]` (all code points in `Σ`); `.` is a literal dot |
 | Character ranges | `[a-z]` | None; `-` is always a literal character |
-| Anchors | `^` and `$` | None; matching is always whole-string |
+| Anchors | `^` and `$` (PCRE `$` also matches before trailing `\n`) | `$` strictly at end of input (`(?![^])`); no start anchor `^` (matching is whole-string) |
 | `[^\p{Lu}]` | Negated category (`\P{Lu}`) | Equivalent to `\p{Lu}` (`^` negates only listed chars; §3.1.4) |
-| `[^#$%\P{Cc}]` | Neither `#`, `$`, `%`, nor non-control | Not in `{#,$,%}` **and** not a control character |
+| `[^#\$%\P{Cc}]` | Neither `#`, `$`, `%`, nor non-control | Not in `{#,$,%}` **and** not a control character |
 | Lazy quantifiers | `a*?`, `a+?`, `a??` | None; stacked quantifiers are ill-formed |
+| Lookahead | `(?!α)` and `(?=α)` (may reference rules/groups) | `(?!α)` and `(?=α)` where `α` is regular (no `\q{...}` nonterminals) |
+| Lookbehind | `(?<=α)` and `(?<!α)` | None (forward lookahead only) |
 | Nonterminal calls | `(?&name)` / `\g<name>` | `\q{name}` |
 
 ---

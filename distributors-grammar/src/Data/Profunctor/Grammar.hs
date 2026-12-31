@@ -29,7 +29,6 @@ import Control.Lens.Grammar.BackusNaur
 import Control.Lens.Grammar.Machine
 import Control.Lens.Grammar.Symbol
 import Control.Lens.Grammar.Token
-import Control.Lens.Grammar.Try
 import Control.Monad
 import Data.Coerce
 import Data.Monoid
@@ -382,5 +381,9 @@ instance BackusNaurForm k => BackusNaurForm (Grammor k a b) where
   ruleRec name = Grammor . ruleRec name . dimap Grammor runGrammor
 instance Tried k => Tried (Grammor k a b) where
   try = Grammor . try . runGrammor
+instance NotFollowed token k => NotFollowed token (Grammor k a b) where
+  notFollowedBy = Grammor . notFollowedBy
+  followedBy = Grammor . followedBy
+  eof = Grammor eof
 instance Matching s k => Matching s (Grammor k a b) where
   word =~ pattern = word =~ runGrammor pattern

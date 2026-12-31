@@ -26,6 +26,14 @@ saratiRegExamples =
   , (starK (plusK (terminal "a")), "(a+)*")
   , (terminal "", "")
   , (optK (terminal "abc"), "(abc)?")
+  , (notFollowedBy (token 'a'), "(?!a)")
+  , (notFollowedBy (terminal "ab" >|< token 'c'), "(?!ab|c)")
+  , (notFollowedBy (notFollowedBy (token 'a')), "(?=a)")
+  , (followedBy (token 'a'), "(?=a)")
+  , (eof, "$")
+  , (token '$', "\\$")
+  , (plusK (token 'a') <> notFollowedBy (token 'a'), "a+(?!a)")
+  , (notFollowedBy (token 'a') <> notFollowedBy (token 'b'), "(?![ab])")
 
   -- Boolean OR (>|<) operations
   , (tokenClass (oneOf "abc" >|< oneOf "xyz"), "[abcxyz]")

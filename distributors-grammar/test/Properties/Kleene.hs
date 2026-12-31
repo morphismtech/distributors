@@ -2,22 +2,28 @@
 {-# OPTIONS_GHC -Wno-orphans #-}
 module Properties.Kleene (kleeneProperties) where
 
+import Control.Exception (evaluate)
 import Control.Lens.Grammar
 import Control.Monad (replicateM)
 import Control.Monad.State (evalState)
-import Data.Char (isControl, toUpper)
+import Data.Char (isControl, isSpace, toUpper)
 import Data.Foldable (for_)
 import Data.Int (Int8)
 import Data.List (inits, tails)
 import Data.Maybe (isNothing)
+import qualified Data.Sequence as Seq
+import qualified Data.Set as Set
 import Data.String (fromString)
-import Data.Void (Void)
+import Data.Tree (Tree (..))
+import Data.Void (Void, vacuous)
 import GHC.Exts (fromList, toList)
 import qualified Numeric
 import System.Random (mkStdGen)
+import System.Timeout (timeout)
 import Test.Hspec
 import Test.Hspec.QuickCheck (modifyMaxSize, modifyMaxSuccess, prop)
 import Test.QuickCheck
+import Text.ParserCombinators.ReadP (ReadP, readP_to_S)
 
 #if !MIN_VERSION_QuickCheck(2,17,0)
 import Data.Char (GeneralCategory)
@@ -65,12 +71,16 @@ instance Arbitrary (RegEx Char Void) where
             lo <- choose (0, 3)
             hi <- elements [Nothing, Just lo, Just (lo + 1), Just (lo + 2)]
             quantK lo hi <$> go (n - 1))
+        , (1, notFollowedBy <$> go (n `div` 2))
         ]
 
 -- | Regular expressions over two tokens, so that items repeat,
 -- & sequences often begin with nullable items.
 twoTokenRegEx :: Gen (RegEx Char String)
-twoTokenRegEx = sized go
+twoTokenRegEx = vacuous <$> twoTokenRegExVoid
+
+twoTokenRegExVoid :: Gen (RegEx Char Void)
+twoTokenRegExVoid = sized go
   where
     go 0 = elements [token 'a', token 'b']
     go n = frequency
@@ -84,6 +94,7 @@ twoTokenRegEx = sized go
           lo <- choose (0, 3)
           hi <- elements [Nothing, Just lo, Just (lo + 1), Just (lo + 2)]
           quantK lo hi <$> go (n `div` 2))
+      , (1, notFollowedBy <$> go (n `div` 2))
       ]
 
 -- | Patterns whose derivatives solve equations of their rules.
@@ -92,11 +103,22 @@ derivativePatterns =
   [ "a?b"
   , "(a?b?)*a"
   , "(a|b?)(a|b?)(a|b?)?a"
+  -- negative lookahead, nested lookahead & quantified lookahead
+  , "(?!a)[ab]"
+  , "((?!a)|b){2}a"
+  , "(?!(?!ab))[ab]{2}"
+  , "(?!a(?!b))[ab]{2}"
   -- right, middle, left & hidden left recursion
   , "\\q{s}\n{s} = a\\q{s}|b"
   , "\\q{s}\n{s} = a\\q{s}b|"
   , "\\q{s}\n{s} = \\q{s}a|b"
   , "\\q{s}\n{s} = a?\\q{s}a|b"
+  -- lookahead inside recursive and nullable-like rules
+  , "\\q{n}b\n{n} = (?!b)"
+  , "\\q{n}\\q{n}b\n{n} = (?!a)"
+  , "\\q{s}\n{s} = (?!b)a\\q{s}|b"
+  , "\\q{s}\n{s} = (?!a)\\q{s}|b"
+  , "\\q{s}\n{s} = a\\q{n}b\n{n} = (?!a)"
   -- itself, ambiguous & mutual left recursion
   , "\\q{s}\n{s} = \\q{s}|b"
   , "\\q{s}\n{s} = \\q{s}\\q{s}|a|"
@@ -341,12 +363,12 @@ kleeneProperties = do
           , ("aaaa", quantK 2 (Just 3) (token 'a'))
           ]
       for_ cases $ \(word, rex) ->
-        (word =~ rex) `shouldBe` (word =~ liftBnf0 rex)
+        (word =~ rex) `shouldBe` (word =~ Sarati (pure rex))
   describe "Bnf" $
     it "combines rules by their names, of any ordered type" $ do
       let
         ruled n = Bnf (NonTerminal n) (fromList [(n, token 'a'), (0, token 'b')])
-          :: Bnf Int (RegEx Char Int)
+          :: Bnf Int (RegEx Char Int) (RegEx Char Int)
       ruled 1 >|< ruled 2 `shouldBe` Bnf
         (NonTerminal 1 >|< NonTerminal 2)
         (fromList [(0, token 'b'), (1, token 'a'), (2, token 'a')])
@@ -355,7 +377,7 @@ kleeneProperties = do
         (fromList [(0, token 'b'), (1, token 'a')])
   describe "diffB, the Brzozowski derivative" $ do
     it "a?b by b matches the empty word, not a" $ do
-      let aOptB = liftBnf0 (optK (token 'a') <> token 'b' :: RegEx Char String)
+      let aOptB = pure (optK (token 'a') <> token 'b' :: RegEx Char String)
       ("" =~ diffB "b" aOptB) `shouldBe` True
       ("a" =~ diffB "b" aOptB) `shouldBe` False
     modifyMaxSize (const 6) $ modifyMaxSuccess (const 500) $
@@ -363,7 +385,7 @@ kleeneProperties = do
         forAll twoTokenRegEx $ \x -> forAll (elements "ab") $ \c ->
           conjoin
             [ counterexample (c : w)
-                ((w =~ diffB [c] (liftBnf0 x)) === ((c : w) =~ x))
+                ((w =~ diffB [c] (pure x)) === ((c : w) =~ x))
             | n <- [0 .. 4], w <- replicateM n "ab" ]
     -- Within a time limit, as left recursion hung.
     describe "matches suffixes as the pattern matches words" $
@@ -514,7 +536,9 @@ kleeneProperties = do
     it "embeds SaratiChar ⊂ SaratiReg ⊂ Sarati" $ do
       let
         ccExamples =
-          ["[]", "[^]", "[aeiou]", "[^#$%\\P{Cc}]", "\\p{Lu}|\\p{Ll}|\\p{Nd}", "[\\a\\t\\n\\x{1b}]"]
+          [ "[]", "[^]", "[aeiou]", "[^#\\$%\\P{Cc}]"
+          , "\\p{Lu}|\\p{Ll}|\\p{Nd}", "[\\a\\t\\n\\x{1b}]"
+          ]
         rgExamples =
           [ "[\\+-]?[0123456789]+(.[0123456789]+)?([eE][\\+-]?[0123456789]+)?"
           , "[0123456789]{1,3}(.[0123456789]{1,3}){3}"
@@ -526,6 +550,364 @@ kleeneProperties = do
       for_ rgExamples $ \s -> do
         accepts saratiRegGrammar s
         accepts saratiGrammar s
+  describe "notFollowedBy" $ do
+    let
+      parsesFull :: Parsor String [] a a -> String -> [a]
+      parsesFull g s = [x | (x, "") <- parseP g s]
+    prop "notFollowedBy falseP = mempty & notFollowedBy mempty = falseP" $
+      \(x :: RegEx Char Void) -> conjoin
+        [ (notFollowedBy falseP :: RegEx Char Void) === mempty
+        , (notFollowedBy mempty :: RegEx Char Void) === falseP
+        , (notFollowedBy (starK x) :: RegEx Char Void) === falseP
+        , (notFollowedBy (optK x) :: RegEx Char Void) === falseP
+        ]
+    prop "notFollowedBy (x >|< y) = notFollowedBy x <> notFollowedBy y" $
+      \(x :: RegEx Char Void) (y :: RegEx Char Void) ->
+        (notFollowedBy (x >|< y) :: RegEx Char Void)
+          === (notFollowedBy x <> notFollowedBy y)
+    prop "quantifiers on notFollowedBy normalize" $
+      \(x :: RegEx Char Void) ->
+        let la = notFollowedBy x :: RegEx Char Void
+        in conjoin
+          [ la <> la === la
+          , optK la === mempty
+          , starK la === mempty
+          , plusK la === la
+          ]
+    prop "involution and nesting of notFollowedBy and followedBy" $
+      \(x :: RegEx Char Void) -> conjoin
+        [ (notFollowedBy (followedBy x) :: RegEx Char Void)
+            === notFollowedBy x
+        , (followedBy (notFollowedBy x) :: RegEx Char Void)
+            === notFollowedBy x
+        , (followedBy (followedBy x) :: RegEx Char Void)
+            === followedBy x
+        ]
+    it "parses, normalizes, and forbids nonterminals inside lookaheads" $ do
+      toList (fromString "(?!)" :: SaratiReg) `shouldBe` "[]"
+      toList (fromString "(?![])" :: SaratiReg) `shouldBe` ""
+      toList (fromString "(?=)" :: SaratiReg) `shouldBe` ""
+      toList (fromString "(?=[])" :: SaratiReg) `shouldBe` "[]"
+      toList (fromString "(?!a)(?!b)" :: SaratiReg) `shouldBe` "(?![ab])"
+      toList (fromString "(?!a)?" :: SaratiReg) `shouldBe` ""
+      toList (fromString "(?!a)*" :: SaratiReg) `shouldBe` ""
+      toList (fromString "(?!a)+" :: SaratiReg) `shouldBe` "(?!a)"
+      toList (fromString "(?!(?!a))" :: SaratiReg) `shouldBe` "(?=a)"
+      toList (fromString "(?=a)" :: SaratiReg) `shouldBe` "(?=a)"
+      toList (fromString "(?!(?=a))" :: SaratiReg) `shouldBe` "(?!a)"
+      toList (fromString "(?=(?!a))" :: SaratiReg) `shouldBe` "(?!a)"
+      toList (fromString "(?=(?=a))" :: SaratiReg) `shouldBe` "(?=a)"
+      toList (fromString "(?![^])" :: SaratiReg) `shouldBe` "$"
+      toList (fromString "$" :: SaratiReg) `shouldBe` "$"
+      toList (fromString "(?=$)" :: SaratiReg) `shouldBe` "$"
+      toList (fromString "(?!$)" :: SaratiReg) `shouldBe` "(?=[^])"
+      toList (fromString "\\$" :: SaratiReg) `shouldBe` "\\$"
+      parsesFull saratiCharGrammar "$" `shouldBe` []
+      parsesFull saratiCharGrammar "\\$" `shouldBe` [SaratiChar (token '$')]
+      parsesFull saratiGrammar "(?!\\q{foo})" `shouldBe` []
+      parsesFull saratiGrammar "(?=\\q{foo})" `shouldBe` []
+      length (parsesFull saratiGrammar "(?!(?!a))") `shouldBe` 1
+      length (parsesFull saratiGrammar "(?=a)$") `shouldBe` 1
+    it "matches lookaheads across Earley (=~) and parseForest" $ do
+      let
+        notA = fromString "(?!a)[^]" :: SaratiReg
+        posAB = fromString "(?!(?!ab))[^][^]" :: SaratiReg
+        nestedLa = fromString "(?!a(?!b))[ab]*" :: SaratiReg
+        quantLa = fromString "((?!a)|b){2}a" :: SaratiReg
+        ruleLa = fromString "\\q{n}b\n{n} = (?!b)" :: Sarati
+        twiceLa = fromString "\\q{n}\\q{n}b\n{n} = (?!a)" :: Sarati
+        idCfg = fromString "\\q{id}\n{id} = a+(?!a)" :: Sarati
+      ("a" =~ notA) `shouldBe` False
+      ("b" =~ notA) `shouldBe` True
+      ("ab" =~ posAB) `shouldBe` True
+      ("ac" =~ posAB) `shouldBe` False
+      ("ab" =~ nestedLa) `shouldBe` True
+      ("b" =~ nestedLa) `shouldBe` True
+      ("" =~ nestedLa) `shouldBe` True
+      ("a" =~ nestedLa) `shouldBe` False
+      ("aa" =~ nestedLa) `shouldBe` False
+      ("ba" =~ quantLa) `shouldBe` True
+      ("a" =~ quantLa) `shouldBe` False
+      ("b" =~ ruleLa) `shouldBe` False
+      ("b" =~ twiceLa) `shouldBe` True
+      parseForest (transducer (runSarati twiceLa)) "b" `shouldBe`
+        ([Node ("n", 0, 0, "") [], Node ("n", 0, 0, "") []], "")
+      ("aab" =~ idCfg) `shouldBe` False
+      ("aa" =~ idCfg) `shouldBe` True
+      parseForest (transducer (runSarati idCfg)) "aab" `shouldBe`
+        ([Node ("id", 0, 2, "aa") []], "b")
+    it "enforces prefix-decided lookaheads in expectNext" $ do
+      let
+        notAB = transducer (runSarati (fromString "(?!a)[^]b"))
+        notABc = transducer (runSarati (fromString "(?!ab)[^]c"))
+        posAB = transducer (runSarati (fromString "(?!(?!a))[^]b"))
+      expectNext notAB "a" `shouldBe` falseP
+      expectNext notAB "b" `shouldBe` token 'b'
+      expectNext notABc "a" `shouldBe` token 'c'
+      expectNext posAB "a" `shouldBe` token 'b'
+      expectNext posAB "b" `shouldBe` falseP
+      expectNext posAB "" `shouldBe` anyToken
+    it "agrees across parsecP, ReadP, and (=~)" $ do
+      let
+        kw
+          :: ( RegGrammatical Char p
+             , forall x y. (x ~ (), y ~ ()) => NotFollowed Char (p x y)
+             )
+          => p () ()
+        kw = terminal "if" *< notFollowedBy (asIn LowercaseLetter)
+      parsecResult (parsecP kw "if") `shouldBe` Just ()
+      parsecStream (parsecP kw "if ") `shouldBe` " "
+      parsecResult (parsecP kw "iffy") `shouldBe` Nothing
+      readP_to_S (runJoker kw) "if" `shouldBe` [((), "")]
+      readP_to_S (runJoker kw) "iffy" `shouldBe` []
+      ("if" =~ (runGrammor kw :: SaratiReg)) `shouldBe` True
+      ("iffy" =~ (runGrammor kw :: SaratiReg)) `shouldBe` False
+    it "records parsecUnexpected and respects commitment in Parsector" $ do
+      let
+        altG
+          :: ( RegGrammatical Char p
+             , forall x y. (x ~ (), y ~ ()) => NotFollowed Char (p x y)
+             )
+          => p Char Char
+        altG = (notFollowedBy (token 'a') >* token 'b') >|< token 'a'
+        commitG
+          :: ( RegGrammatical Char p
+             , forall x y. (x ~ (), y ~ ()) => NotFollowed Char (p x y)
+             )
+          => p String String
+        commitG = (tokens "x" *< notFollowedBy (token 'a')) >|< tokens "xa"
+        bothFail
+          :: ( RegGrammatical Char p
+             , forall x y. (x ~ (), y ~ ()) => NotFollowed Char (p x y)
+             )
+          => p () ()
+        bothFail =
+          (notFollowedBy (token 'a') >* terminal "x")
+          >|< (notFollowedBy (terminal "ab") >* terminal "y")
+      parsecResult (parsecP altG "a") `shouldBe` Just 'a'
+      parsecResult (parsecP altG "b") `shouldBe` Just 'b'
+      let stCommit = parsecP commitG "xa"
+      parsecResult stCommit `shouldBe` Nothing
+      parsecLooked stCommit `shouldBe` True
+      parsecUnexpected (parsecFailure stCommit) `shouldBe`
+        Set.singleton (token 'a')
+      let stBoth = parsecP bothFail "ab"
+      parsecResult stBoth `shouldBe` Nothing
+      parsecExpect (parsecFailure stBoth) `shouldBe` falseP
+      parsecUnexpected (parsecFailure stBoth) `shouldBe`
+        Set.fromList [token 'a', terminal "ab"]
+      let
+        emptyLa :: Parsector String () ()
+        emptyLa = notFollowedBy mempty
+      parsecFailure (parsecP emptyLa "a") `shouldBe` mempty
+    it "prints and validates lookaheads in Parsector" $ do
+      let
+        kw
+          :: ( RegGrammatical Char p
+             , forall x y. (x ~ (), y ~ ()) => NotFollowed Char (p x y)
+             )
+          => p () ()
+        kw = terminal "if" *< notFollowedBy (asIn LowercaseLetter)
+        kwX, kwSpX
+          :: ( RegGrammatical Char p
+             , forall x y. (x ~ (), y ~ ()) => NotFollowed Char (p x y)
+             )
+          => p () ()
+        kwX = kw >* terminal "x"
+        kwSpX = kw >* terminal " x"
+        commentG
+          :: ( RegGrammatical Char p
+             , forall x y. (x ~ (), y ~ ()) => NotFollowed Char (p x y)
+             )
+          => p String String
+        commentG = terminal "/*"
+          >* manyP (notFollowedBy (terminal "*/") >* anyToken @Char)
+          *< terminal "*/"
+        pairG
+          :: ( RegGrammatical Char p
+             , forall x y. (x ~ (), y ~ ()) => NotFollowed Char (p x y)
+             )
+          => p (String, String) (String, String)
+        pairG = manyP (notFollowedBy (token 'b') >* anyToken @Char)
+          >*< manyP (anyToken @Char)
+        posAB
+          :: ( RegGrammatical Char p
+             , forall x y. (x ~ (), y ~ ()) => NotFollowed Char (p x y)
+             )
+          => p String String
+        posAB = notFollowedBy (notFollowedBy (terminal "ab"))
+          >* manyP (anyToken @Char)
+      -- Keyword boundary
+      parsecResult (unparsecP kwSpX () "") `shouldBe` Just ()
+      parsecStream (unparsecP kwSpX () "") `shouldBe` "if x"
+      let stKwX = unparsecP kwX () "pre: "
+      parsecResult stKwX `shouldBe` Nothing
+      parsecOffset stKwX `shouldBe` 2
+      parsecUnexpected (parsecFailure stKwX) `shouldBe`
+        Set.singleton (asIn LowercaseLetter)
+      -- Delimited block comment (static SaratiReg + bidirectional Parsector)
+      toList (runGrammor commentG :: SaratiReg)
+        `shouldBe` "/\\*((?!\\*/)[^])*\\*/"
+      parsecStream (unparsecP commentG "hello" "") `shouldBe` "/*hello*/"
+      parsecResult (parsecP commentG "/*hello*/") `shouldBe` Just "hello"
+      let stBadCmt = unparsecP commentG "a*/b" ""
+      parsecResult stBadCmt `shouldBe` Nothing
+      parsecOffset stBadCmt `shouldBe` 3
+      parsecUnexpected (parsecFailure stBadCmt) `shouldBe`
+        Set.singleton (terminal "*/")
+      -- Per-offset check catches invalid splits even when output =~ SaratiReg
+      parsecResult (unparsecP pairG ("a", "bc") "") `shouldBe` Just ("a", "bc")
+      parsecResult (unparsecP pairG ("ab", "c") "") `shouldBe` Nothing
+      -- Nested positive lookahead
+      parsecResult (unparsecP posAB "ab" "") `shouldBe` Just "ab"
+      parsecResult (unparsecP posAB "ac" "") `shouldBe` Nothing
+      parsecResult (unparsecP posAB "" "") `shouldBe` Nothing
+      -- Non-backtracking on deferred lookahead violation in Parsector
+      let
+        stmt
+          :: ( RegGrammatical Char p
+             , forall x y. (x ~ (), y ~ ()) => NotFollowed Char (p x y)
+             )
+          => p () ()
+        stmt = kw >* optionP (only ()) (terminal " ") >* terminal "x"
+      parsecResult (parsecP stmt "if x") `shouldBe` Just ()
+      parsecResult (unparsecP stmt () "") `shouldBe` Nothing
+    it "verifies deferred lookaheads in linear time on long comments" $ once $
+      within 5000000 $
+        let
+          commentG
+            :: ( RegGrammatical Char p
+               , forall x y. (x ~ (), y ~ ()) => NotFollowed Char (p x y)
+               )
+            => p String String
+          commentG = terminal "/*"
+            >* manyP (notFollowedBy (terminal "*/") >* anyToken @Char)
+            *< terminal "*/"
+          body = replicate 8000 'a'
+          expectedSeq = Seq.fromList ("/*" <> body <> "*/")
+        in parsecStream (unparsecP commentG body Seq.empty) === expectedSeq
+    describe "languageSample with notFollowedBy" $ do
+      let machine = transducer . runSarati . fromString
+      let sampled n pattern =
+            evalState (take n <$> languageSample (machine pattern)) (mkStdGen 1)
+      it "samples words through lookaheads, filtered by =~" $ once $
+        within 5000000 $ conjoin
+          [ sampled 3 "(?!a)a" === []
+          , sampled 3 "a$" === ["a"]
+          , sampled 3 "a*(?!a)" === ["", "a", "aa"]
+          , sampled 3 "a*(?!b)c" === ["c", "ac", "aac"]
+          , sampled 3 "b|a*(?!x)c" === ["b", "c", "ac"]
+          ]
+      modifyMaxSize (const 6) $
+        prop "every word sampled in time matches its pattern" $
+          forAll twoTokenRegEx $ \rex ->
+            let et = transducer (pure rex)
+            in forAllBlind (languageSample et) $ \sampledWords ->
+              ioProperty (all (=~ et) <$> timelyPrefix 30 sampledWords)
+    describe "eof, followedBy, munch, munch1, skipMunch, skipSpaces" $ do
+      it "eof agrees with notFollowedBy anyToken across backends" $ do
+        (eof :: RegEx Char Void) `shouldBe` notFollowedBy anyToken
+        toList (eof :: SaratiReg) `shouldBe` "$"
+        for_ ["", "a", "ab"] $ \s -> do
+          readP_to_S (eof :: ReadP ()) s
+            `shouldBe` readP_to_S (notFollowedBy anyToken :: ReadP ()) s
+          parsecP (eof :: Parsector String () ()) s
+            `shouldBe` parsecP (notFollowedBy anyToken) s
+        let
+          endWord
+            :: ( RegGrammatical Char p
+               , forall x y. (x ~ (), y ~ ()) => NotFollowed Char (p x y)
+               )
+            => p () ()
+          endWord = terminal "ok" *< eof @Char
+          badEnd
+            :: ( RegGrammatical Char p
+               , forall x y. (x ~ (), y ~ ()) => NotFollowed Char (p x y)
+               )
+            => p () ()
+          badEnd = eof @Char >* terminal "x"
+        parsecResult (parsecP endWord "ok") `shouldBe` Just ()
+        parsecResult (parsecP endWord "ok!") `shouldBe` Nothing
+        parsecStream (unparsecP endWord () "") `shouldBe` "ok"
+        parsecResult (unparsecP badEnd () "") `shouldBe` Nothing
+        parsecUnexpected (parsecFailure (unparsecP badEnd () ""))
+          `shouldBe` Set.singleton anyToken
+      modifyMaxSize (const 6) $
+        prop "followedBy agrees with notFollowedBy . notFollowedBy" $
+          forAll twoTokenRegExVoid $ \rex ->
+            forAll (resize 4 (listOf (elements "ab"))) $ \s ->
+              let
+                fbP = followedBy rex :: Parsector String () ()
+                nnP = notFollowedBy (notFollowedBy rex)
+                  :: Parsector String () ()
+                fbR = followedBy rex :: ReadP ()
+                nnR = notFollowedBy (notFollowedBy rex) :: ReadP ()
+                fbPrint = followedBy rex >* manyP (anyToken @Char)
+                  :: Parsector String String String
+                nnPrint = notFollowedBy (notFollowedBy rex)
+                  >* manyP (anyToken @Char)
+                  :: Parsector String String String
+              in (followedBy rex :: RegEx Char Void)
+                  === notFollowedBy (notFollowedBy rex)
+                .&&. readP_to_S fbR s === readP_to_S nnR s
+                .&&. parsecP fbP s === parsecP nnP s
+                .&&. unparsecP fbPrint s "" === unparsecP nnPrint s ""
+      it "munch and munch1 match maximally and validate on print" $ do
+        let
+          digits :: TokenClass Char
+          digits = asIn DecimalNumber
+          mDigits
+            :: (RegGrammatical Char p, NotFollowed Char (p () ()))
+            => p String String
+          mDigits = munch digits
+          m1Digits
+            :: (RegGrammatical Char p, NotFollowed Char (p () ()))
+            => p String String
+          m1Digits = munch1 digits
+          adjacent
+            :: (RegGrammatical Char p, NotFollowed Char (p () ()))
+            => p (String, String) (String, String)
+          adjacent = munch digits >*< munch digits
+          spaced
+            :: (RegGrammatical Char p, NotFollowed Char (p () ()))
+            => p (String, String) (String, String)
+          spaced = munch1 digits *< terminal " " >*< munch1 digits
+        toList (runGrammor mDigits :: SaratiReg)
+          `shouldBe` "\\p{Nd}*(?!\\p{Nd})"
+        toList (runGrammor m1Digits :: SaratiReg)
+          `shouldBe` "\\p{Nd}+(?!\\p{Nd})"
+        -- ReadP yields only the single maximal match
+        readP_to_S (runJoker mDigits) "123a" `shouldBe` [("123", "a")]
+        readP_to_S (runJoker mDigits) "a" `shouldBe` [("", "a")]
+        readP_to_S (runJoker m1Digits) "123a" `shouldBe` [("123", "a")]
+        readP_to_S (runJoker m1Digits) "a" `shouldBe` []
+        -- Parsector parses maximally and rejects ambiguous print joins
+        parsecResult (parsecP mDigits "123a") `shouldBe` Just "123"
+        parsecStream (parsecP mDigits "123a") `shouldBe` "a"
+        parsecResult (parsecP m1Digits "a") `shouldBe` Nothing
+        parsecResult (unparsecP adjacent ("12", "34") "") `shouldBe` Nothing
+        parsecResult (unparsecP adjacent ("12", "") "")
+          `shouldBe` Just ("12", "")
+        parsecStream (unparsecP spaced ("12", "34") "") `shouldBe` "12 34"
+        parsecResult (parsecP spaced "12 34") `shouldBe` Just ("12", "34")
+      it "skipMunch and skipSpaces skip maximally and match isSpace" $ do
+        let
+          spWord
+            :: (RegGrammatical Char p, NotFollowed Char (p () ()))
+            => p String String
+          spWord = skipSpaces >* munch1 (asIn LowercaseLetter)
+          badSp
+            :: (RegGrammatical Char p, NotFollowed Char (p () ()))
+            => p () ()
+          badSp = skipSpaces >* terminal " x"
+        let spCls = oneOf "\t\n\v\f\r" >|< asIn Space
+        all (\c -> tokenClass spCls c == isSpace c) [minBound .. maxBound]
+          `shouldBe` True
+        readP_to_S (runJoker spWord) " \t\n\r\v\f\xA0hi!"
+          `shouldBe` [("hi", "!")]
+        parsecResult (parsecP spWord " \t\nhi!") `shouldBe` Just "hi"
+        parsecStream (unparsecP spWord "hi" "") `shouldBe` "hi"
+        parsecResult (unparsecP badSp () "") `shouldBe` Nothing
   describe "Numeric grammars" $ do
     let
       printFull :: Printor String Maybe a a -> a -> Maybe String
@@ -624,5 +1006,19 @@ kleeneProperties = do
 -- | A `SaratiReg` as its printed text parses, which `read` reads.
 reparsed :: SaratiReg -> SaratiReg
 reparsed = fromList . toList
+
+{- | Up to @n@ words of a sample, as many as are each sampled within 0.1s,
+since lookaheads may leave fewer words than `languageSample` searches.
+-}
+timelyPrefix :: Int -> [String] -> IO [String]
+timelyPrefix n sampledWords
+  | n <= 0 = pure []
+  | otherwise = timeout 100000 (evaluate (spine sampledWords)) >>= \case
+      Just (Just (word, rest)) -> (word :) <$> timelyPrefix (n - 1) rest
+      _ -> pure []
+  where
+    spine = \case
+      [] -> Nothing
+      word : rest -> length word `seq` Just (word, rest)
 
 
