@@ -1,0 +1,52 @@
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd"><html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" type="text/css" href="style.css" /><script type="text/javascript" src="highlight.js"></script></head><body><pre><span class="annot"><span class="hs-comment">{-|
+Module      : Control.Lens.Grammar.Try
+Description : backtracking
+Copyright   : (C) 2026 - Eitan Chatav
+License     : BSD-style (see the file LICENSE)
+Maintainer  : Eitan Chatav &lt;eitan.chatav@gmail.com&gt;
+Stability   : provisional
+Portability : non-portable
+-}</span></span><span>
+</span><span id="line-10"></span><span>
+</span><span id="line-11"></span><span class="hs-keyword">module</span><span> </span><span class="annot"><a href="Control.Lens.Grammar.Try.html"><span class="hs-identifier">Control.Lens.Grammar.Try</span></a></span><span>
+</span><span id="line-12"></span><span>  </span><span class="hs-special">(</span><span> </span><span class="annot"><span class="hs-comment">-- * Tried</span></span><span>
+</span><span id="line-13"></span><span>    </span><span class="annot"><a href="Control.Lens.Grammar.Try.html#Tried"><span class="hs-identifier">Tried</span></a></span><span> </span><span class="hs-special">(</span><span class="hs-glyph">..</span><span class="hs-special">)</span><span>
+</span><span id="line-14"></span><span>  </span><span class="hs-special">)</span><span> </span><span class="hs-keyword">where</span><span>
+</span><span id="line-15"></span><span>
+</span><span id="line-16"></span><span class="hs-keyword">import</span><span> </span><span class="annot"><span class="hs-identifier">Data.Bifunctor.Joker</span></span><span>
+</span><span id="line-17"></span><span class="hs-keyword">import</span><span> </span><span class="annot"><span class="hs-identifier">Text.ParserCombinators.ReadP</span></span><span> </span><span class="hs-special">(</span><span class="annot"><span class="hs-identifier">ReadP</span></span><span class="hs-special">)</span><span>
+</span><span id="line-18"></span><span>
+</span><span id="line-19"></span><span class="annot"><span class="hs-comment">{- | `Tried` provides `try` for backtracking on failure
+in predictive parsers such as
+t'Data.Profunctor.Grammar.Parsector.Parsector'.
+
+For non-predictive backends and static grammars, `try` is `id` by default.
+
+`try` should be idempotent.
+
+&gt; prop&gt; try . try = try
+-}</span></span><span>
+</span><span id="line-29"></span><span class="hs-keyword">class</span><span> </span><span id="Tried"><span class="annot"><a href="Control.Lens.Grammar.Try.html#Tried"><span class="hs-identifier hs-var">Tried</span></a></span></span><span> </span><span id="local-6989586621679288240"><span class="annot"><a href="#local-6989586621679288240"><span class="hs-identifier hs-type">p</span></a></span></span><span> </span><span class="hs-keyword">where</span><span>
+</span><span id="line-30"></span><span>  </span><span id="try"><span class="annot"><a href="Control.Lens.Grammar.Try.html#try"><span class="hs-identifier hs-type">try</span></a></span></span><span> </span><span class="hs-glyph">::</span><span> </span><span class="annot"><a href="#local-6989586621679288240"><span class="hs-identifier hs-type">p</span></a></span><span> </span><span class="hs-glyph">-&gt;</span><span> </span><span class="annot"><a href="#local-6989586621679288240"><span class="hs-identifier hs-type">p</span></a></span><span>
+</span><span id="line-31"></span><span>  </span><span id="local-6989586621679288269"><span class="annot"><a href="Control.Lens.Grammar.Try.html#try"><span class="hs-identifier hs-var hs-var">try</span></a></span><span> </span><span class="hs-glyph">=</span><span> </span><span class="annot"><span class="annottext">p -&gt; p
+forall a. a -&gt; a
+</span><span class="hs-identifier hs-var">id</span></span></span><span>
+</span><span id="line-32"></span><span>
+</span><span id="line-33"></span><span class="hs-keyword">instance</span><span> </span><span id="local-6989586621679288247"><span id="local-6989586621679288248"><span id="local-6989586621679288249"><span class="annot"><a href="Control.Lens.Grammar.Try.html#Tried"><span class="hs-identifier hs-type">Tried</span></a></span><span> </span><span class="hs-special">(</span><span class="annot"><a href="#local-6989586621679288247"><span class="hs-identifier hs-type">f</span></a></span><span> </span><span class="annot"><a href="#local-6989586621679288248"><span class="hs-identifier hs-type">b</span></a></span><span class="hs-special">)</span><span> </span><span class="hs-glyph">=&gt;</span><span> </span><span class="annot"><a href="Control.Lens.Grammar.Try.html#Tried"><span class="hs-identifier hs-type">Tried</span></a></span><span> </span><span class="hs-special">(</span><span class="annot"><span class="hs-identifier hs-type">Joker</span></span><span> </span><span class="annot"><a href="#local-6989586621679288247"><span class="hs-identifier hs-type">f</span></a></span><span> </span><span class="annot"><a href="#local-6989586621679288249"><span class="hs-identifier hs-type">a</span></a></span><span> </span><span class="annot"><a href="#local-6989586621679288248"><span class="hs-identifier hs-type">b</span></a></span><span class="hs-special">)</span></span></span></span><span> </span><span class="hs-keyword">where</span><span>
+</span><span id="line-34"></span><span>  </span><span id="local-6989586621679288275"><span class="annot"><span class="annottext">try :: Joker f a b -&gt; Joker f a b
+</span><a href="Control.Lens.Grammar.Try.html#try"><span class="hs-identifier hs-var hs-var hs-var">try</span></a></span></span><span> </span><span class="hs-glyph">=</span><span> </span><span class="annot"><span class="annottext">f b -&gt; Joker f a b
+forall {k} {k1} (g :: k -&gt; *) (a :: k1) (b :: k).
+g b -&gt; Joker g a b
+</span><span class="hs-identifier hs-var">Joker</span></span><span> </span><span class="annot"><span class="annottext">(f b -&gt; Joker f a b)
+-&gt; (Joker f a b -&gt; f b) -&gt; Joker f a b -&gt; Joker f a b
+forall b c a. (b -&gt; c) -&gt; (a -&gt; b) -&gt; a -&gt; c
+</span><span class="hs-operator hs-var">.</span></span><span> </span><span class="annot"><span class="annottext">f b -&gt; f b
+forall p. Tried p =&gt; p -&gt; p
+</span><a href="Control.Lens.Grammar.Try.html#try"><span class="hs-identifier hs-var">try</span></a></span><span> </span><span class="annot"><span class="annottext">(f b -&gt; f b) -&gt; (Joker f a b -&gt; f b) -&gt; Joker f a b -&gt; f b
+forall b c a. (b -&gt; c) -&gt; (a -&gt; b) -&gt; a -&gt; c
+</span><span class="hs-operator hs-var">.</span></span><span> </span><span class="annot"><span class="annottext">Joker f a b -&gt; f b
+forall {k1} {k2} (g :: k1 -&gt; *) (a :: k2) (b :: k1).
+Joker g a b -&gt; g b
+</span><span class="hs-identifier hs-var">runJoker</span></span><span>
+</span><span id="line-35"></span><span class="hs-keyword">instance</span><span> </span><span id="local-6989586621679288265"><span id="local-6989586621679288280"><span class="annot"><a href="Control.Lens.Grammar.Try.html#Tried"><span class="hs-identifier hs-type">Tried</span></a></span><span> </span><span class="hs-special">(</span><span class="annot"><span class="hs-identifier hs-type">ReadP</span></span><span> </span><span class="annot"><a href="#local-6989586621679288265"><span class="hs-identifier hs-type">a</span></a></span><span class="hs-special">)</span></span></span><span>
+</span><span id="line-36"></span></pre></body></html>
