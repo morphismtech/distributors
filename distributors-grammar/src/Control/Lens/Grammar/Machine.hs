@@ -13,7 +13,9 @@ module Control.Lens.Grammar.Machine
     Matching (..)
     -- * Transducer
   , transducer
+  , ParseTree (..)
   , parseForest
+  , printForest
   , languageSample
   , expectNext
   , unreachableRules
@@ -25,6 +27,8 @@ import Control.Lens.Extras
 import Control.Lens.Grammar.BackusNaur
 import Control.Lens.Grammar.RegEx
 import Control.Lens.Grammar.Token
+import Control.Monad (foldM, guard)
+import Data.Foldable (toList)
 import qualified Data.IntMap.Strict as IntMap
 import Data.IntMap.Strict (IntMap)
 import qualified Data.IntSet as IntSet
@@ -34,7 +38,6 @@ import Data.Map.Strict (Map)
 import Data.Monoid.Disjunctive
 import qualified Data.Set as Set
 import Data.Set (Set)
-import Data.Tree (Tree (..))
 import Data.Void (Void, vacuous)
 
 -- | Does a word match a pattern?
@@ -79,8 +82,8 @@ transitions.
 -}
 data Transducer token = Transducer
   { transducerRelations :: IntMap (TransducerStep token)
-  , transducerRules :: Map String (IntSet, Bool)
-  -- ^ an index into `transducerRelations` for nonterminals with precomputed nullability
+  , transducerRules :: Map String (IntSet, Int, Bool)
+  -- ^ entry states, final state, and precomputed nullability per rule
   , transducerStarts :: IntSet
   -- ^ an index into `transducerRelations` for the starting rule
   }
@@ -102,7 +105,8 @@ and McIlroy, [Enumerating the strings of regular languages]
 
 A transducer is a form of finite state machine
 that can be run in various ways like
-`=~`, `expectNext`, `languageSample`, `parseForest` & `unreachableRules`.
+`=~`, `expectNext`, `languageSample`, `parseForest`, `printForest`
+& `unreachableRules`.
 -}
 transducer
   :: Bnf String (RegEx token String) (RegEx token String) -> Transducer token
@@ -111,6 +115,7 @@ transducer (Bnf start rules) = Transducer
   , transducerRules = Map.fromList
       [ ( n
         , ( Map.findWithDefault IntSet.empty n firstsMap
+          , finalMap Map.! n
           , Set.member n nullSet
           )
         )
@@ -258,27 +263,41 @@ transducer (Bnf start rules) = Transducer
             , bypass0 || bypass1
             )
 
-{- | The parse forest of a string of tokens. -}
+{- | A concrete syntax tree of a t'Transducer' parse:
+either a single scanned `ParseToken` leaf, or a named `ParseRule`
+wrapping the forest of its derivation.
+
+`Data.Foldable.toList` yields the tree's tokens in order.
+-}
+data ParseTree token
+  = ParseToken token
+  | ParseRule String [ParseTree token]
+  deriving stock (Eq, Ord, Show, Read, Functor, Foldable, Traversable)
+
+{- | All concrete parse forests of the longest accepted prefix of a
+string of tokens, together with the remaining unparsed tokens.
+Each element of the outer list is one complete parse of the accepted prefix.
+-}
 parseForest
   :: Categorized token
   => Transducer token
   -> [token] -- ^ string
-  -> ([Tree (String, Int, Int, [token])], [token])
-  {- ^ parse forest & remaining unparsed tokens -}
-parseForest et word = (concat (itemForests Set.empty Nothing 0 acceptedLen 0), drop acceptedLen word)
+  -> ([[ParseTree token]], [token])
+  {- ^ parse forests & remaining unparsed tokens -}
+parseForest et word =
+  ( map reverse (itemForests Set.empty Nothing 0 acceptedLen 0)
+  , drop acceptedLen word
+  )
   where
     (n, chart) = prefixGen et word
     relations = transducerRelations et
     acceptedLen = maximum (0 : [j | j <- [0 .. n], acceptsChart j chart])
 
-    acceptedWord = take acceptedLen word
-    sliceAt start end = take (end - start) (drop start acceptedWord)
     itemsAt j = IntMap.findWithDefault IntMap.empty j chart
-    ruleInfo name = Map.findWithDefault (IntSet.empty, False) name (transducerRules et)
 
     edgesAt :: IntMap (IntMap [edge]) -> Int -> Int -> [edge]
-    edgesAt table pos stateId =
-      IntMap.findWithDefault [] stateId (IntMap.findWithDefault IntMap.empty pos table)
+    edgesAt table pos stateId = IntMap.findWithDefault [] stateId
+      (IntMap.findWithDefault IntMap.empty pos table)
 
     insertEdges :: edge -> IntSet -> IntMap [edge] -> IntMap [edge]
     insertEdges edge dests acc = IntSet.foldr
@@ -288,15 +307,16 @@ parseForest et word = (concat (itemForests Set.empty Nothing 0 acceptedLen 0), d
 
     scanBack = IntMap.fromList
       [ (end, backRow (end - 1) input)
-      | (end, input) <- zip [1 .. acceptedLen] acceptedWord
+      | (end, input) <- zip [1 .. acceptedLen] word
       ]
       where
         backRow prev input = IntMap.foldrWithKey step IntMap.empty (itemsAt prev)
           where
-            step prevState origins acc = case IntMap.lookup prevState relations of
-              Just (TransitionTokenClass cls dests) | tokenClass cls input ->
-                insertEdges (prevState, origins) dests acc
-              _ -> acc
+            step prevState origins acc =
+              case IntMap.lookup prevState relations of
+                Just (TransitionTokenClass cls dests) | tokenClass cls input ->
+                  insertEdges (prevState, origins, input) dests acc
+                _ -> acc
 
     completeBack = IntMap.fromList
       [ (split, IntMap.foldrWithKey step IntMap.empty (itemsAt split))
@@ -320,13 +340,10 @@ parseForest et word = (concat (itemForests Set.empty Nothing 0 acceptedLen 0), d
                   insertEdges (prevState, origins) dests acc
             _ -> acc
 
-    ruleFinals = IntMap.foldrWithKey finalStates Map.empty relations
-    finalStates stateId step acc = case step of
-      EmitNonTerminal name -> Map.insert name stateId acc
-      _ -> acc
-
     entryStates Nothing = transducerStarts et
-    entryStates (Just name) = fst (ruleInfo name)
+    entryStates (Just name) =
+      maybe IntSet.empty (\(firsts, _, _) -> firsts)
+        (Map.lookup name (transducerRules et))
 
     itemForests guards entry origin end stateId
       | Set.member itemKey guards = []
@@ -343,40 +360,98 @@ parseForest et word = (concat (itemForests Set.empty Nothing 0 acceptedLen 0), d
         scannedForests
           | end <= origin = []
           | otherwise =
-              [ forest
-              | (prevState, origins) <- edgesAt scanBack end stateId
+              [ ParseToken input : revPrefix
+              | (prevState, origins, input) <- edgesAt scanBack end stateId
               , IntSet.member origin origins
               , let prev = end - 1
-              , forest <- itemForests guards' entry origin prev prevState
+              , revPrefix <- itemForests guards' entry origin prev prevState
               ]
 
         lookaheadForests =
-          [ forest
+          [ revForest
           | (prevState, origins) <- edgesAt laBack end stateId
           , IntSet.member origin origins
-          , forest <- itemForests guards' entry origin end prevState
+          , revForest <- itemForests guards' entry origin end prevState
           ]
 
         completedForests =
-          [ prefix <> [subtree]
+          [ subtree : revPrefix
           | split <- [origin .. end]
           , (caller, origins, name) <- edgesAt completeBack split stateId
           , IntSet.member origin origins
-          , prefix <- itemForests guards' entry origin split caller
+          , revPrefix <- itemForests guards' entry origin split caller
           , subtree <- ruleTrees guards' name split end
           ]
 
     ruleTrees guards name start end
       | Set.member ruleKey guards = []
-      | otherwise = case Map.lookup name ruleFinals of
+      | otherwise = case Map.lookup name (transducerRules et) of
           Nothing -> []
-          Just finalState ->
-            [ Node (name, start, end, sliceAt start end) subtrees
-            | subtrees <- itemForests guards' (Just name) start end finalState
+          Just (_, finalState, _) ->
+            [ ParseRule name (reverse revSubtrees)
+            | revSubtrees <-
+                itemForests guards' (Just name) start end finalState
             ]
       where
         ruleKey = Right (name, start, end)
         guards' = Set.insert ruleKey guards
+
+{- | Validate a concrete parse forest against a t'Transducer' in the context
+of a trailing token suffix, prepending its tokens onto the suffix if valid.
+
+Dual to `parseForest`: for every forest @f@ in @fst (parseForest et word)@,
+@printForest et f (snd (parseForest et word)) == Just word@.
+-}
+printForest
+  :: Categorized token
+  => Transducer token
+  -> [ParseTree token] -- ^ parse forest
+  -> [token] -- ^ trailing tokens (for lookahead checks; @[]@ for full words)
+  -> Maybe [token]
+printForest et forest rest = do
+  (endStates, _) <- runSequence (transducerStarts et) forest fullInput
+  guard (IntSet.member 0 endStates)
+  pure fullInput
+  where
+    relations = transducerRelations et
+    fullInput = concatMap toList forest <> rest
+
+    closeLa suffix = go
+      where
+        go states =
+          let next = IntSet.foldr step states states
+          in if next == states then states else go next
+        step s acc = case IntMap.lookup s relations of
+          Just (TransitionNotFollowedBy innerEt ds)
+            | not (matchesAnyPrefix innerEt suffix) -> acc <> ds
+          _ -> acc
+
+    runSequence states0 items suffix0 =
+      foldM stepTree (closeLa suffix0 states0, suffix0) items
+
+    stepTree (states, suffix) = \case
+      ParseToken tok -> do
+        suffix' <- case suffix of
+          _ : xs -> Just xs
+          [] -> Nothing
+        let next = IntSet.foldr (scanTok tok) IntSet.empty states
+        guard (not (IntSet.null next))
+        pure (closeLa suffix' next, suffix')
+      ParseRule name kids -> do
+        let next = IntSet.foldr (callRule name) IntSet.empty states
+        guard (not (IntSet.null next))
+        (ruleEntry, finalId, _) <- Map.lookup name (transducerRules et)
+        (ruleEnd, suffix') <- runSequence ruleEntry kids suffix
+        guard (IntSet.member finalId ruleEnd)
+        pure (closeLa suffix' next, suffix')
+
+    scanTok tok s acc = case IntMap.lookup s relations of
+      Just (TransitionTokenClass cls ds) | tokenClass cls tok -> acc <> ds
+      _ -> acc
+
+    callRule name s acc = case IntMap.lookup s relations of
+      Just (TransitionNonTerminal n ds) | n == name -> acc <> ds
+      _ -> acc
 
 -- | How negative lookaheads are evaluated during Earley chart closure.
 data LaPolicy
@@ -517,7 +592,8 @@ unreachableRules et =
       Just (TransitionTokenClass _ ds) -> (acc <> ds, cs)
       Just (TransitionNotFollowedBy _ ds) -> (acc <> ds, cs)
       Just (TransitionNonTerminal name ds) ->
-        let firsts = maybe IntSet.empty fst (Map.lookup name (transducerRules et))
+        let firsts = maybe IntSet.empty (\(fs, _, _) -> fs)
+              (Map.lookup name (transducerRules et))
         in (acc <> ds <> firsts, Set.insert name cs)
       Just (EmitNonTerminal _) -> (acc, cs)
       Nothing -> (acc, cs)
@@ -593,7 +669,7 @@ productiveStates et = grow (IntSet.singleton 0)
           TransitionNonTerminal name ds -> leadOn ds && ruleLeads name
           EmitNonTerminal _ -> True
         ruleLeads name = case Map.lookup name (transducerRules et) of
-          Just (firsts, isNull) -> isNull || leadOn firsts
+          Just (firsts, _, isNull) -> isNull || leadOn firsts
           Nothing -> False
     relations = IntMap.filter hasTokens (transducerRelations et)
     hasTokens = \case
@@ -665,7 +741,8 @@ closeChartAt
   -> IntMap (IntMap IntSet)
   -> IntMap (IntMap IntSet)
 closeChartAt et policy suffix j initialChart0 =
-  loop initialWork initialChart0 IntMap.empty Set.empty
+  IntMap.insert j (loop initialWork initialEJ IntMap.empty Set.empty)
+    initialChart0
   where
     initialEJ = IntMap.findWithDefault IntMap.empty j initialChart0
     initialWork =
@@ -686,8 +763,8 @@ closeChartAt et policy suffix j initialChart0 =
     -- Earley closure at E_j: apply predict/complete until fixed point.
     -- nullAtJ tracks rules that completed empty at j (e.g. via lookahead)
     -- so later predictions of the same rule at j still advance their callers.
-    loop [] chart _ _ = chart
-    loop ((s, i) : rest) chart callerCache nullAtJ =
+    loop [] eJ _ _ = eJ
+    loop ((s, i) : rest) eJ callerCache nullAtJ =
       case IntMap.lookup s (transducerRelations et) of
         Just (TransitionNotFollowedBy innerEt ds) ->
           let
@@ -695,23 +772,23 @@ closeChartAt et policy suffix j initialChart0 =
               if laPasses innerEt
                 then [(d, i) | d <- IntSet.toList ds]
                 else []
-            (chart', new) = addEarleyItems laItems chart
-          in loop (new <> rest) chart' callerCache nullAtJ
+            (eJ', new) = addEarleyItems laItems eJ
+          in loop (new <> rest) eJ' callerCache nullAtJ
         Just (TransitionNonTerminal name ds) ->
           let
-            (firsts, isNull) = Map.findWithDefault
-              (IntSet.empty, False) name (transducerRules et)
+            (firsts, _, isNull) = Map.findWithDefault
+              (IntSet.empty, 0, False) name (transducerRules et)
             predItems = [(f, j) | f <- IntSet.toList firsts]
             nullItems =
               if isNull || Set.member name nullAtJ
                 then [(d, i) | d <- IntSet.toList ds]
                 else []
-            (chart', new) = addEarleyItems (predItems <> nullItems) chart
-          in loop (new <> rest) chart' callerCache nullAtJ
+            (eJ', new) = addEarleyItems (predItems <> nullItems) eJ
+          in loop (new <> rest) eJ' callerCache nullAtJ
         Just (EmitNonTerminal name) ->
           let
             nullAtJ' = if i == j then Set.insert name nullAtJ else nullAtJ
-            (ixed, callerCache') = callerEntries i chart callerCache
+            (ixed, callerCache') = callerEntries i eJ callerCache
             callerRows = Map.findWithDefault [] name ixed
             completions =
               [ (d, i')
@@ -719,17 +796,19 @@ closeChartAt et policy suffix j initialChart0 =
               , i' <- IntSet.toList os
               , d <- IntSet.toList ds
               ]
-            (chart', new) = addEarleyItems completions chart
-          in loop (new <> rest) chart' callerCache' nullAtJ'
-        _ -> loop rest chart callerCache nullAtJ
+            (eJ', new) = addEarleyItems completions eJ
+          in loop (new <> rest) eJ' callerCache' nullAtJ'
+        _ -> loop rest eJ callerCache nullAtJ
 
-    callerEntries i chart callerCache
+    callerEntries i eJ callerCache
       -- E_j mutates during closure, so do not cache index for i == j.
-      | i == j = (buildCallerIndex (IntMap.findWithDefault IntMap.empty i chart), callerCache)
+      | i == j = (buildCallerIndex eJ, callerCache)
       | otherwise = case IntMap.lookup i callerCache of
           Just ixed -> (ixed, callerCache)
           Nothing ->
-            let ixed = buildCallerIndex (IntMap.findWithDefault IntMap.empty i chart)
+            let
+              eI = IntMap.findWithDefault IntMap.empty i initialChart0
+              ixed = buildCallerIndex eI
             in (ixed, IntMap.insert i ixed callerCache)
 
     buildCallerIndex eI = IntMap.foldrWithKey step Map.empty eI
@@ -739,16 +818,12 @@ closeChartAt et policy suffix j initialChart0 =
             Map.insertWith (++) n [(os, ds)] acc
           _ -> acc
 
-    addEarleyItems items chart = foldl' ins (chart, []) items
+    addEarleyItems items eJ = foldl' ins (eJ, []) items
       where
         ins (acc, new) (state, origin) =
-          let
-            eJ = IntMap.findWithDefault IntMap.empty j acc
-            os = IntMap.findWithDefault IntSet.empty state eJ
+          let os = IntMap.findWithDefault IntSet.empty state acc
           in if IntSet.member origin os
             then (acc, new)
             else
-              let
-                eJ' = IntMap.insert state (IntSet.insert origin os) eJ
-                acc' = IntMap.insert j eJ' acc
-              in (acc', (state, origin) : new)
+              (IntMap.insert state (IntSet.insert origin os) acc
+              , (state, origin) : new)

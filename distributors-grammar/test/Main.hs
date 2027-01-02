@@ -5,7 +5,6 @@ import Control.Lens.Grammar
 import Control.Monad (when)
 import Data.Function (fix)
 import Data.List (genericLength)
-import Data.Tree (Tree (..))
 import Test.Hspec
 import Test.QuickCheck (generate)
 import qualified Text.Megaparsec as M
@@ -43,25 +42,29 @@ main = hspec $ do
 
 parseForestTests :: Spec
 parseForestTests = do
-  it "returns the nested rule forest for a full parse" $ do
-    let (actualForest, actualRest) = parseForest (transducer (runGrammor arithGrammar)) "2*3+4;;;"
-    actualForest `shouldBe`
-      [ Node ("arith", 0, 5, "2*3+4")
-          [ Node ("sum", 0, 5, "2*3+4")
-              [ Node ("product", 0, 3, "2*3")
-                  [ Node ("factor", 0, 1, "2")
-                      [Node ("number", 0, 1, "2") []]
-                  , Node ("factor", 2, 3, "3")
-                      [Node ("number", 2, 3, "3") []]
-                  ]
-              , Node ("product", 4, 5, "4")
-                  [ Node ("factor", 4, 5, "4")
-                      [Node ("number", 4, 5, "4") []]
-                  ]
-              ]
-          ]
-      ]
+  it "returns the concrete parse forest and prints it back" $ do
+    let
+      et = transducer (runGrammor arithGrammar)
+      (actualForests, actualRest) = parseForest et "2*3+4;;;"
+      expectedForest =
+        [ ParseRule "arith"
+            [ ParseRule "sum"
+                [ ParseRule "product"
+                    [ ParseRule "factor" [ParseRule "number" [ParseToken '2']]
+                    , ParseToken '*'
+                    , ParseRule "factor" [ParseRule "number" [ParseToken '3']]
+                    ]
+                , ParseToken '+'
+                , ParseRule "product"
+                    [ ParseRule "factor" [ParseRule "number" [ParseToken '4']]
+                    ]
+                ]
+            ]
+        ]
+    actualForests `shouldBe` [expectedForest]
     actualRest `shouldBe` ";;;"
+    printForest et expectedForest actualRest `shouldBe` Just "2*3+4;;;"
+    printForest et expectedForest "" `shouldBe` Just "2*3+4"
 
 tryRollbackTests :: Spec
 tryRollbackTests = do
@@ -91,8 +94,12 @@ testCfg isLL1 examples grammar = do
   describe "examples" $ for_ examples $ \(expectedSyntax, expectedString) -> do
     testCtxGrammar isLL1 grammar (expectedSyntax, expectedString)
     it ("should match " <> expectedString <> " correctly") $ do
-      let actualMatch = expectedString =~ (runGrammor grammar :: Sarati)
-      actualMatch `shouldBe` True
+      let et = transducer (runGrammor grammar)
+      (expectedString =~ et) `shouldBe` True
+      let (forests, rest) = parseForest et expectedString
+      rest `shouldBe` ""
+      forests `shouldSatisfy` (not . null)
+      for_ forests $ \f -> printForest et f "" `shouldBe` Just expectedString
   it ("should " <> (if isLL1 then "" else "not ") <> "be LL(1)") $
     ll1Conflicts (runGrammor grammar)
       `shouldSatisfy` (if isLL1 then null else not . null)

@@ -14,7 +14,6 @@ import Data.Maybe (isNothing)
 import qualified Data.Sequence as Seq
 import qualified Data.Set as Set
 import Data.String (fromString)
-import Data.Tree (Tree (..))
 import Data.Void (Void, vacuous)
 import GHC.Exts (fromList, toList)
 import qualified Numeric
@@ -631,11 +630,11 @@ kleeneProperties = do
       ("b" =~ ruleLa) `shouldBe` False
       ("b" =~ twiceLa) `shouldBe` True
       parseForest (transducer (runSarati twiceLa)) "b" `shouldBe`
-        ([Node ("n", 0, 0, "") [], Node ("n", 0, 0, "") []], "")
+        ([[ParseRule "n" [], ParseRule "n" [], ParseToken 'b']], "")
       ("aab" =~ idCfg) `shouldBe` False
       ("aa" =~ idCfg) `shouldBe` True
       parseForest (transducer (runSarati idCfg)) "aab" `shouldBe`
-        ([Node ("id", 0, 2, "aa") []], "b")
+        ([[ParseRule "id" [ParseToken 'a', ParseToken 'a']]], "b")
     it "enforces prefix-decided lookaheads in expectNext" $ do
       let
         notAB = transducer (runSarati (fromString "(?!a)[^]b"))
@@ -1064,19 +1063,51 @@ kleeneProperties = do
           => p (String, String) (String, String)
         pairMunch = munch (asIn DecimalNumber) >*< munch (asIn DecimalNumber)
       ll1Conflicts (runGrammor pairMunch) `shouldBe` []
-  describe "parseForest" $ do
+  describe "parseForest and printForest" $ do
     let
-      forest :: String -> String -> ([Tree (String, Int, Int, String)], String)
-      forest pat = parseForest (transducer (runSarati (fromString pat)))
+      machine = transducer . runSarati . fromString
+      forest pat = parseForest (machine pat)
     it "emits one derivation tree per parse for nullable nonterminals" $ do
       forest "\\q{a}\n{a} = \\q{b}x\n{b} = y?" "x" `shouldBe`
-        ([Node ("a", 0, 1, "x") [Node ("b", 0, 0, "") []]], "")
+        ([[ParseRule "a" [ParseRule "b" [], ParseToken 'x']]], "")
       forest "\\q{a}\n{a} = \\q{b}\n{b} = " "" `shouldBe`
-        ([Node ("a", 0, 0, "") [Node ("b", 0, 0, "") []]], "")
+        ([[ParseRule "a" [ParseRule "b" []]]], "")
       forest "\\q{c}\n{c} = (?!x)\\q{b}\n{b} = " "" `shouldBe`
-        ([Node ("c", 0, 0, "") [Node ("b", 0, 0, "") []]], "")
+        ([[ParseRule "c" [ParseRule "b" []]]], "")
       forest "\\q{a}\n{a} = \\q{b}\n{b} = \\q{a}|" "" `shouldBe`
-        ([Node ("a", 0, 0, "") [Node ("b", 0, 0, "") []]], "")
+        ([[ParseRule "a" [ParseRule "b" []]]], "")
+    it "keeps parses separate and distinguishes empty from failure" $ do
+      let amb = machine "\\q{s}\n{s} = \\q{s}\\q{s}|a"
+      let (parses, rest) = parseForest amb "aaa"
+      rest `shouldBe` ""
+      length parses `shouldBe` 2
+      for_ parses $ \p -> printForest amb p "" `shouldBe` Just "aaa"
+      parseForest (machine "a?") "b" `shouldBe` ([[]], "b")
+      parseForest (machine "a") "b" `shouldBe` ([], "b")
+    it "validates trees, rule boundaries, and lookaheads in printForest" $ do
+      let
+        nullableLead = machine "\\q{a}\n{a} = \\q{b}x\n{b} = y?"
+        idCfg = machine "\\q{id}\n{id} = a+(?!a)"
+        guarded = machine "(?!a)[^]"
+      printForest nullableLead
+        [ParseRule "a" [ParseRule "b" [], ParseToken 'x']] ""
+        `shouldBe` Just "x"
+      -- Missing mandatory nullable rule node is rejected
+      printForest nullableLead [ParseRule "a" [ParseToken 'x']] ""
+        `shouldBe` Nothing
+      -- Wrong token or unknown rule is rejected
+      printForest nullableLead
+        [ParseRule "a" [ParseRule "b" [], ParseToken 'z']] ""
+        `shouldBe` Nothing
+      printForest nullableLead [ParseRule "nope" []] ""
+        `shouldBe` Nothing
+      -- Lookaheads are enforced against the trailing suffix
+      let idTree = [ParseRule "id" [ParseToken 'a', ParseToken 'a']]
+      printForest idCfg idTree "" `shouldBe` Just "aa"
+      printForest idCfg idTree "b" `shouldBe` Just "aab"
+      printForest idCfg idTree "a" `shouldBe` Nothing
+      printForest guarded [ParseToken 'b'] "" `shouldBe` Just "b"
+      printForest guarded [ParseToken 'a'] "" `shouldBe` Nothing
 
 -- | A `SaratiReg` as its printed text parses, which `read` reads.
 reparsed :: SaratiReg -> SaratiReg
