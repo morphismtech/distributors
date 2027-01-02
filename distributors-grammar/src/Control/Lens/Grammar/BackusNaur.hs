@@ -36,7 +36,9 @@ import Control.Lens.Grammar.RegEx
 import Control.Lens.Grammar.Token
 import Control.Lens.Grammar.Symbol
 import Control.Monad (ap, guard)
+import Data.Bifoldable (Bifoldable (bifoldMap))
 import Data.Bifunctor.Joker
+import Data.Bitraversable (Bitraversable (bitraverse))
 import Data.Function
 import Data.List (stripPrefix)
 import qualified Data.Map.Strict as Map
@@ -117,9 +119,9 @@ Its lexical & algebraic combinators lift those of its start.
 \q{ab}c
 {ab} = [ab]
 -}
-data Bnf name rule a = Bnf
-  { startBnf :: a
-  , rulesBnf :: Map name rule
+data Bnf k a b = Bnf
+  { startBnf :: b
+  , rulesBnf :: Map k a
   } deriving stock (Eq, Ord, Show, Read, Functor, Foldable, Traversable)
 
 {- |
@@ -666,6 +668,12 @@ data LL1ConflictSort
   deriving stock (Eq, Ord, Show, Read, Enum, Bounded)
 
 -- instances
+instance Bifunctor (Bnf name) where
+  bimap f g (Bnf start rules) = Bnf (g start) (fmap f rules)
+instance Bifoldable (Bnf name) where
+  bifoldMap f g (Bnf start rules) = g start <> foldMap f rules
+instance Bitraversable (Bnf name) where
+  bitraverse f g (Bnf start rules) = Bnf <$> g start <*> traverse f rules
 instance (Ord name, DisjunctiveMonoid rule)
   => Applicative (Bnf name rule) where
     pure start = Bnf start Map.empty
