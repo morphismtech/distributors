@@ -470,21 +470,25 @@ rescans it.
 A number is spelled by its digits, letters, separators & points,
 as in @0xFF@, @1_000.5@ or @1n@, but not by a signed exponent.
 
-It's `RegGrammatical`, since each token's spelling is a regular language.
+It's `RegGrammatical` with `NotFollowed` for maximal-munch token
+boundaries and block comments, since each token's spelling is a
+regular language.
 -}
-tsTokenGrammar :: RegGrammatical Char p => p TsToken TsToken
+tsTokenGrammar
+  :: forall p. (RegGrammatical Char p, NotFollowed Char (p () ()))
+  => p TsToken TsToken
 tsTokenGrammar = orP
-  [ kindOf WhitespaceTrivia >? someP (oneOf (" \t\f\v" :: String))
+  [ kindOf WhitespaceTrivia >? munch1 (oneOf (" \t\f\v" :: String))
   , kindOf NewLineTrivia >? orP
       [only "\n" >? terminal "\n", only "\r\n" >? terminal "\r\n"]
   , _Comment >? terminal "/" >* orP
-      [ _Left >? terminal "/" >* manyP (notOneOf ("\r\n" :: String))
+      [ _Left >? terminal "/" >* munch (notOneOf ("\r\n" :: String))
       , _Right >? blockComment
       ]
-  , _Word >? identifierStart >:< manyP identifierPart
+  , _Word >? tokenClass identifierStart >:< munch identifierPart
   , kindOf PrivateIdentifier >? terminal "#"
-      >* (identifierStart >:< manyP identifierPart)
-  , _Number >? asIn DecimalNumber >:< manyP numberPart
+      >* (tokenClass identifierStart >:< munch identifierPart)
+  , _Number >? asIn DecimalNumber >:< munch numberPart
   , kindOf StringLiteral >? orP
       [ terminal "\"" >* manyP (stringChar '"') *< terminal "\""
       , terminal "'" >* manyP (stringChar '\'') *< terminal "'"
@@ -494,9 +498,13 @@ tsTokenGrammar = orP
       , only TemplateHead >? terminal "${"
       ]
   , symbolOf [DotToken, DotDotDotToken] >? terminal "." >* orP
-      [only DotDotDotToken >? terminal "..", only DotToken >? oneP]
+      [ only DotDotDotToken >? terminal ".."
+      , only DotToken >? notFollowedBy (token '.')
+      ]
   , symbolOf [EqualsToken, EqualsGreaterThanToken] >? terminal "=" >* orP
-      [only EqualsGreaterThanToken >? terminal ">", only EqualsToken >? oneP]
+      [ only EqualsGreaterThanToken >? terminal ">"
+      , only EqualsToken >? notFollowedBy (token '>')
+      ]
   , orP
       [ only (TsToken category text) >? terminal (Text.unpack text)
       | (category, text) <- punctuation
@@ -505,26 +513,21 @@ tsTokenGrammar = orP
       ]
   ]
   where
+    identifierPart :: TokenClass Char
     identifierPart = orP
       [ identifierStart, asIn DecimalNumber, asIn NonSpacingMark
       , asIn SpacingCombiningMark, asIn ConnectorPunctuation
       ]
+    numberPart :: TokenClass Char
     numberPart = orP
       [ asIn DecimalNumber, asIn UppercaseLetter
       , asIn LowercaseLetter, oneOf ("_." :: String)
       ]
-    -- @\*[^*]*\*+([^*/][^*]*\*+)*\/@, after its first @/@.
-    blockComment = _BlockComment >? terminal "*"
-      >* manyP (notOneOf ("*" :: String))
-      >*< someP (token '*')
-      >*< manyP
-        ( notOneOf ("*/" :: String)
-          >*< manyP (notOneOf ("*" :: String))
-          >*< someP (token '*')
-        )
-      *< terminal "/"
+    blockComment = terminal "*"
+      >* manyP ((notFollowedBy (terminal "*/") :: p () ()) >* anyToken @Char)
+      *< terminal "*/"
 
-identifierStart :: RegGrammatical Char p => p Char Char
+identifierStart :: TokenClass Char
 identifierStart = orP
   [ asIn UppercaseLetter, asIn LowercaseLetter
   , asIn TitlecaseLetter, asIn ModifierLetter
@@ -563,7 +566,9 @@ It's `CtxGrammatical` by monadic bonding: each token is scanned in the
 context of the tokens before it, whose braces & templates bond, by
 @P.@`Data.Profunctor.Monadic.Do.>>=`, the depths that a @}@ is scanned by.
 -}
-tsTokensGrammar :: CtxGrammatical Char p => p [TsToken] [TsToken]
+tsTokensGrammar
+  :: (CtxGrammatical Char p, NotFollowed Char (p () ()))
+  => p [TsToken] [TsToken]
 tsTokensGrammar = rmap
   (\scanned -> [t | t <- scanned, tokenCategory t `notElem` trivial])
   (tokensWithin [])
@@ -577,7 +582,9 @@ tsTokensGrammar = rmap
 within each, innermost first.
 -}
 tokensWithin
-  :: (Lexical Char p, Alternator p, Filtrator p, Monadic p)
+  :: ( Lexical Char p, Alternator p, Filtrator p, Monadic p
+     , NotFollowed Char (p () ())
+     )
   => [Int] -> p [TsToken] [TsToken]
 tokensWithin depths = orP
   [ _Cons >? (tokenWithin P.>>= tokensWithin . within depths)
@@ -630,49 +637,22 @@ _Number = prism' number $ \case
           TsToken BigIntLiteral (Text.pack chars)
       | otherwise = TsToken NumericLiteral (Text.pack chars)
 
-{- | A comment, by its text after its first @/@, of a line, after @//@,
-or of a block, from its @*@.
+{- | A comment, by its body after @//@ for a line comment,
+or between @/*@ and @*/@ for a block comment.
 -}
 _Comment :: Prism' TsToken (Either String String)
 _Comment = prism'
   (\case
     Left line -> TsToken SingleLineCommentTrivia (Text.pack ("//" <> line))
-    Right block' -> TsToken MultiLineCommentTrivia (Text.pack ('/' : block')))
+    Right body ->
+      TsToken MultiLineCommentTrivia (Text.pack ("/*" <> body <> "*/")))
   (\case
     TsToken SingleLineCommentTrivia text ->
       Left . Text.unpack <$> Text.stripPrefix "//" text
     TsToken MultiLineCommentTrivia text ->
-      Right . Text.unpack <$> Text.stripPrefix "/" text
+      Right . Text.unpack
+        <$> (Text.stripPrefix "/*" text >>= Text.stripSuffix "*/")
     _ -> Nothing)
-
-{- | A block comment's text, from its @*@, by the parts of
-@\*[^*]*\*+([^*/][^*]*\*+)*\/@.
--}
-_BlockComment
-  :: Prism' String (String, (String, [(Char, (String, String))]))
-_BlockComment = prism' build split
-  where
-    build (start, (stars, others)) = '*' : start <> stars
-      <> concat [c : text <> more | (c, (text, more)) <- others] <> "/"
-    split = \case
-      '*' : str | not (null str), last str == '/' -> body (init str)
-      _ -> Nothing
-    body str =
-      let
-        (start, rest) = break (== '*') str
-        (stars, others) = span (== '*') rest
-      in
-        if null stars then Nothing else (start,) . (stars,) <$> pieces others
-    pieces = \case
-      [] -> Just []
-      c : str | c /= '*', c /= '/' ->
-        let
-          (text, rest) = break (== '*') str
-          (more, others) = span (== '*') rest
-        in
-          if null more then Nothing
-          else ((c, (text, more)) :) <$> pieces others
-      _ -> Nothing
 
 -- | A template's literal & its category.
 _Template :: Prism' TsToken (String, TsTokenCategory)
