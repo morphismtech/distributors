@@ -1064,6 +1064,19 @@ kleeneProperties = do
           => p (String, String) (String, String)
         pairMunch = munch (asIn DecimalNumber) >*< munch (asIn DecimalNumber)
       ll1Conflicts (runGrammor pairMunch) `shouldBe` []
+  describe "parseForest" $ do
+    let
+      forest :: String -> String -> ([Tree (String, Int, Int, String)], String)
+      forest pat = parseForest (transducer (runSarati (fromString pat)))
+    it "emits one derivation tree per parse for nullable nonterminals" $ do
+      forest "\\q{a}\n{a} = \\q{b}x\n{b} = y?" "x" `shouldBe`
+        ([Node ("a", 0, 1, "x") [Node ("b", 0, 0, "") []]], "")
+      forest "\\q{a}\n{a} = \\q{b}\n{b} = " "" `shouldBe`
+        ([Node ("a", 0, 0, "") [Node ("b", 0, 0, "") []]], "")
+      forest "\\q{c}\n{c} = (?!x)\\q{b}\n{b} = " "" `shouldBe`
+        ([Node ("c", 0, 0, "") [Node ("b", 0, 0, "") []]], "")
+      forest "\\q{a}\n{a} = \\q{b}\n{b} = \\q{a}|" "" `shouldBe`
+        ([Node ("a", 0, 0, "") [Node ("b", 0, 0, "") []]], "")
 
 -- | A `SaratiReg` as its printed text parses, which `read` reads.
 reparsed :: SaratiReg -> SaratiReg

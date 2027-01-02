@@ -156,9 +156,11 @@ transducer (Bnf start rules) = Transducer
       where
         compileRule (sts, fm, nid) (name, prod) =
           let finalId = finalMap Map.! name
-              (newFirsts, newSts, nid', _) =
+              (newFirsts, newSts, nid', bypass) =
                 thompson prod nid (IntSet.singleton finalId)
-          in (sts <> newSts, Map.insert name newFirsts fm, nid')
+              entryFirsts =
+                newFirsts <> bypassStates bypass (IntSet.singleton finalId)
+          in (sts <> newSts, Map.insert name entryFirsts fm, nid')
 
     (startFirsts, startStatesRaw, _, startBypass) =
       thompson start nextIdAfterRules (IntSet.singleton transducerAcceptId0)
@@ -177,7 +179,7 @@ transducer (Bnf start rules) = Transducer
           ( IntSet.singleton nextId
           , [(nextId, TransitionNonTerminal name dests)]
           , nextId + 1
-          , Set.member name nullSet
+          , False
           )
         Sequence rex0 rex1 rexes ->
           let
@@ -326,8 +328,6 @@ parseForest et word = (concat (itemForests Set.empty Nothing 0 acceptedLen 0), d
     entryStates Nothing = transducerStarts et
     entryStates (Just name) = fst (ruleInfo name)
 
-    ruleNullable = snd . ruleInfo
-
     itemForests guards entry origin end stateId
       | Set.member itemKey guards = []
       | otherwise =
@@ -368,21 +368,15 @@ parseForest et word = (concat (itemForests Set.empty Nothing 0 acceptedLen 0), d
 
     ruleTrees guards name start end
       | Set.member ruleKey guards = []
-      | otherwise = nullableTrees <> derivedTrees
-      where
-        ruleKey = Right (name, start, end)
-        guards' = Set.insert ruleKey guards
-
-        nullableTrees
-          | start == end && ruleNullable name = [Node (name, start, end, []) []]
-          | otherwise = []
-
-        derivedTrees = case Map.lookup name ruleFinals of
+      | otherwise = case Map.lookup name ruleFinals of
           Nothing -> []
           Just finalState ->
             [ Node (name, start, end, sliceAt start end) subtrees
             | subtrees <- itemForests guards' (Just name) start end finalState
             ]
+      where
+        ruleKey = Right (name, start, end)
+        guards' = Set.insert ruleKey guards
 
 -- | How negative lookaheads are evaluated during Earley chart closure.
 data LaPolicy
@@ -396,22 +390,34 @@ data LaPolicy
 data PrefixOutcome = PrefixMatched | PrefixDead | PrefixLive
   deriving stock (Eq)
 
--- | Does some prefix of the word match the transducer?
-matchesAnyPrefix
-  :: Categorized token => Transducer token -> [token] -> Bool
-matchesAnyPrefix et word = go 0 (initialChartWith et LaExact word) word
+-- | Run a lookahead transducer across a word under a policy, returning
+-- `True` as soon as it accepts, or @onEnd j chart@ when the word ends.
+runPrefixWith
+  :: Categorized token
+  => LaPolicy
+  -> (Int -> IntMap (IntMap IntSet) -> Bool)
+  -> Transducer token
+  -> [token]
+  -> Bool
+runPrefixWith policy onEnd et word =
+  go 0 (initialChartWith et policy word) word
   where
     go j chart rest
       | acceptsChart j chart = True
       | otherwise = case rest of
-          [] -> False
+          [] -> onEnd j chart
           x : xs
             | IntMap.null scanned -> False
             | otherwise -> go (j + 1) closed xs
             where
               scanned = scanFrom et j x chart
-              closed = closeChartAt et LaExact xs (j + 1)
+              closed = closeChartAt et policy xs (j + 1)
                 (IntMap.insert (j + 1) scanned chart)
+
+-- | Does some prefix of the word match the transducer?
+matchesAnyPrefix
+  :: Categorized token => Transducer token -> [token] -> Bool
+matchesAnyPrefix = runPrefixWith LaExact (\_ _ -> False)
 
 -- | Evaluate a lookahead transducer against a finite known prefix:
 -- `PrefixMatched` iff every extension matches, `PrefixDead` iff no extension
@@ -419,35 +425,9 @@ matchesAnyPrefix et word = go 0 (initialChartWith et LaExact word) word
 evalPrefixOutcome
   :: Categorized token => Transducer token -> [token] -> PrefixOutcome
 evalPrefixOutcome et word
-  | mustAccepts = PrefixMatched
-  | mayAlive = PrefixLive
+  | runPrefixWith LaMustPass (\_ _ -> False) et word = PrefixMatched
+  | runPrefixWith LaMayPass (hasScannerAt et) et word = PrefixLive
   | otherwise = PrefixDead
-  where
-    mustAccepts = goMust 0 (initialChartWith et LaMustPass word) word
-    goMust j chart rest
-      | acceptsChart j chart = True
-      | otherwise = case rest of
-          [] -> False
-          x : xs
-            | IntMap.null scanned -> False
-            | otherwise -> goMust (j + 1) closed xs
-            where
-              scanned = scanFrom et j x chart
-              closed = closeChartAt et LaMustPass xs (j + 1)
-                (IntMap.insert (j + 1) scanned chart)
-
-    mayAlive = goMay 0 (initialChartWith et LaMayPass word) word
-    goMay j chart rest
-      | acceptsChart j chart = True
-      | otherwise = case rest of
-          [] -> hasScannerAt et j chart
-          x : xs
-            | IntMap.null scanned -> False
-            | otherwise -> goMay (j + 1) closed xs
-            where
-              scanned = scanFrom et j x chart
-              closed = closeChartAt et LaMayPass xs (j + 1)
-                (IntMap.insert (j + 1) scanned chart)
 
 hasScannerAt :: Transducer token -> Int -> IntMap (IntMap IntSet) -> Bool
 hasScannerAt et j chart = any isScanner (IntMap.keys eJ)
@@ -579,27 +559,16 @@ languageSample transducer0 =
       { transducerRelations = IntMap.restrictKeys
           (transducerRelations transducer0) (productiveStates transducer0) }
 
-    classWords = enumerateByLength [(0, [], initialChart et)] Set.empty
+    classWords = enumerateByLength [(0, [], initialChart et)]
 
     sampleWord = traverse tokenClass . reverse
 
-    enumerateByLength [] _ = []
-    enumerateByLength frontier seen =
-      let
-        (accepted, seen') = acceptedAtFrontier frontier seen
-        next = concatMap expand frontier
-      in accepted <> enumerateByLength next seen'
-
-    acceptedAtFrontier frontier seen0 =
-      let (acceptedRev, seen') = foldl' step ([], seen0) frontier
-      in (reverse acceptedRev, seen')
+    enumerateByLength [] = []
+    enumerateByLength frontier =
+      accepted <> enumerateByLength (concatMap expand frontier)
       where
-        step (acc, seen) (j, revWord, chart)
-          | acceptsChart j chart =
-              if Set.member revWord seen
-                then (acc, seen)
-                else (revWord : acc, Set.insert revWord seen)
-          | otherwise = (acc, seen)
+        accepted =
+          [revWord | (j, revWord, chart) <- frontier, acceptsChart j chart]
 
     expand (j, revWord, chart) =
       [ (j + 1, cls : revWord, nextChart)
@@ -628,7 +597,9 @@ productiveStates et = grow (IntSet.singleton 0)
           Nothing -> False
     relations = IntMap.filter hasTokens (transducerRelations et)
     hasTokens = \case
-      TransitionTokenClass cls _ -> any (=~ cls) [minBound .. maxBound]
+      TransitionTokenClass cls@(TokenClass xs ts) _ ->
+        not (Set.null xs)
+          || (not (Set.null ts) && any (=~ cls) [minBound .. maxBound])
       _ -> True
 
 initialChart
