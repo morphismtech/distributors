@@ -93,6 +93,9 @@ testCfg isLL1 examples grammar = do
     it ("should match " <> expectedString <> " correctly") $ do
       let actualMatch = expectedString =~ (runGrammor grammar :: Sarati)
       actualMatch `shouldBe` True
+  it ("should " <> (if isLL1 then "" else "not ") <> "be LL(1)") $
+    ll1Conflicts (runGrammor grammar)
+      `shouldSatisfy` (if isLL1 then null else not . null)
   describe "transducer" $ do
     it "should generate the hundred shorted valid words in a language" $ do
       generated <- generate (take 100 <$> languageSample (transducer (runGrammor grammar)))

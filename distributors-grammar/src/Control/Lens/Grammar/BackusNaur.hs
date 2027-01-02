@@ -17,6 +17,10 @@ module Control.Lens.Grammar.BackusNaur
     BackusNaurForm (..)
   , Bnf (..)
   , diffB
+    -- * LL(1)
+  , ll1Conflicts
+  , LL1Conflict (..)
+  , LL1ConflictSort (..)
     -- * NotFollowed
   , NotFollowed (..)
   , munch
@@ -403,6 +407,263 @@ nonTerminals = foldMap Set.singleton
 -- The least fixpoint of a monotone function above a value.
 fixpoint :: Eq a => (a -> a) -> a -> a
 fixpoint f a = let a' = f a in if a' == a then a else fixpoint f a'
+
+{- | The conflicts which keep a `RegEx`tended t'Bnf' from being @LL(1)@,
+that is, from being parsed predictively by one token of lookahead,
+committing to an alternative by its first token, as
+t'Data.Profunctor.Grammar.Parsector.Parsector' does.
+An empty list means the grammar is @LL(1)@.
+
+Alternatives are tried in order, so besides the usual conditions,
+that alternatives start with distinct tokens & that repetitions
+& options start with tokens which can't follow them,
+a nullable alternative mustn't precede one which can consume tokens
+on the same lookahead, since it would succeed first without consuming.
+Left recursion is reported too, since a predictive parser diverges on it.
+
+Token classes are compared by their intersections, `>&<`, and
+1-token lookaheads (`NotFollowedBy` of token classes, their
+alternations, and positive lookaheads, including `eof` and `munch`)
+narrow the 1-token lookahead sets accordingly.
+
+This inspects the normalized `RegEx`tended t'Bnf', so conflicts
+eliminated by `RegEx` normalization inside an un-ruled regular
+subexpression (such as @a*a@ normalizing to @a+@, or @a?|b@ to @[ab]?@)
+are not reported unless separated by a `rule`.
+-}
+ll1Conflicts
+  :: Categorized token
+  => Bnf String (RegEx token String) (RegEx token String)
+  -> [LL1Conflict token]
+ll1Conflicts (Bnf start rules) =
+  [ LL1Conflict (Just name) LL1LeftRecursion falseP (NonTerminal name)
+  | name <- Map.keys rules, leftRecursive name
+  ]
+  <> check Nothing start (True, falseP)
+  <> concat
+    [ check (Just name) body (Map.findWithDefault falseP name follows)
+    | (name, body) <- Map.toList rules
+    ]
+  where
+    -- least fixpoints of 1-token nullability & first tokens of rules
+    (nulls, firsts) = fixpoint
+      (\(ns, fs) -> (fmap (null1 ns) rules, fmap (first1 ns fs) rules))
+      (falseP <$ rules, falseP <$ rules)
+    nullsOf = null1 nulls
+    firstsOf = first1 nulls firsts
+
+    -- least fixpoint of the 1-token lookahead which may follow each rule
+    follows = fixpoint
+      (\fs -> Map.unionsWith (>|<) $
+        followed (True, falseP) start
+        : [ followed (Map.findWithDefault falseP name fs) body
+          | (name, body) <- Map.toList rules ])
+      (falseP <$ rules)
+
+    followed f = \case
+      Sequence x y zs -> Map.unionsWith (>|<)
+        [followed g item | (item, g) <- withFollows f (x : y : zs)]
+      NonTerminal name -> Map.singleton name f
+      KleeneStar a -> followed (again f a) a
+      KleenePlus a -> followed (again f a) a
+      KleeneOpt a -> followed f a
+      KleeneQuant lo hi a
+        | maybe False (max 0 lo >) hi || hi == Just 0 -> Map.empty
+        | hi == Just 1 -> followed f a
+        | otherwise -> followed (again f a) a
+      Alternate x y zs ->
+        Map.unionsWith (>|<) (map (followed f) (x : y : zs))
+      _ -> Map.empty
+
+    again f a = (False, firstsOf a) >|< f
+
+    -- each item of a sequence, with the lookahead which may follow it
+    withFollows f = snd . foldr step (f, [])
+      where
+        step item (g, acc) = (after item g, (item, g) : acc)
+    after item f = (False, firstsOf item) >|< (nullsOf item >&< f)
+
+    check name rex f = case rex of
+      Sequence x y zs -> concat
+        [check name item g | (item, g) <- withFollows f (x : y : zs)]
+      KleeneStar a -> repetition a <> check name a (again f a)
+      KleenePlus a -> repetition a <> check name a (again f a)
+      KleeneOpt a -> repetition a <> check name a f
+      KleeneQuant lo hi a
+        | maybe False (max 0 lo >) hi || hi == Just 0 -> []
+        | let lo' = max 0 lo, hi == Just lo' ->
+            if lo' == 1 then check name a f else check name a (again f a)
+        | Nothing <- hi -> repetition a <> check name a (again f a)
+        | Just hi' <- hi ->
+            repetition a <> check name a (if hi' >= 2 then again f a else f)
+      Alternate x y zs ->
+        concat [alternation a b | (a, bs) <- pairs (x : y : zs), b <- bs]
+        <> concatMap (\a -> check name a f) (x : y : zs)
+      _ -> []
+      where
+        conflict sort toks = LL1Conflict name sort toks rex
+        repetition a =
+          [ conflict LL1NullableRepetition (snd (nullsOf a))
+          | nullsOf a /= falseP ]
+          <> [ conflict LL1FirstFollow overlap
+             | let overlap = firstsOf a >&< snd f
+             , overlap /= falseP ]
+        -- an alternative, & one after it
+        alternation a b =
+          [ conflict LL1FirstFirst overlap
+          | let overlap = firstsOf a >&< firstsOf b
+          , overlap /= falseP ]
+          <> [ conflict LL1NullableAlternatives (snd common)
+             | let common = nullsOf a >&< nullsOf b
+             , common /= falseP ]
+          <> [ conflict LL1NullableFirst shadow
+             | let shadow = snd (nullsOf a) >&< firstsOf b
+             , shadow /= falseP ]
+          <> [ conflict LL1FirstFollow overlap
+             | let overlap = firstsOf a >&< snd (nullsOf b >&< f)
+             , overlap /= falseP ]
+        pairs = \case
+          [] -> []
+          a : bs -> (a, bs) : pairs bs
+
+    -- rules which can call themselves before consuming a token
+    leftRecursive name = name `Set.member` reach Set.empty (leftCalls name)
+    reach seen = \case
+      [] -> seen
+      next : rest
+        | next `Set.member` seen -> reach seen rest
+        | otherwise -> reach (Set.insert next seen) (leftCalls next <> rest)
+    leftCalls name = maybe [] lefts (Map.lookup name rules)
+    lefts = \case
+      Sequence x y zs -> leftsOfSequence trueP (x : y : zs)
+      NonTerminal name -> [name]
+      KleeneStar a -> lefts a
+      KleenePlus a -> lefts a
+      KleeneOpt a -> lefts a
+      KleeneQuant lo hi a
+        | maybe False (max 0 lo >) hi || hi == Just 0 -> []
+        | otherwise -> lefts a
+      Alternate x y zs -> concatMap lefts (x : y : zs)
+      _ -> []
+    leftsOfSequence p = \case
+      [] -> []
+      item : items ->
+        let p' = p >&< nullsOf item
+        in lefts item <> if p' /= falseP then leftsOfSequence p' items else []
+
+-- | 1-token lookahead set: whether end-of-input is allowed, and which
+-- next tokens are allowed.
+type Lookahead1 token = (Bool, TokenClass token)
+
+-- | 1-token lookahead on which a `RegEx` may match the empty word,
+-- given a rule lookup.
+null1With
+  :: Categorized token
+  => (rule -> Lookahead1 token)
+  -> RegEx token rule
+  -> Lookahead1 token
+null1With onRule = go
+  where
+    go = \case
+      SeqEmpty -> trueP
+      Class _ -> falseP
+      NotFollowedBy (Class cls) -> notP (False, cls)
+      NotFollowedBy (Alternate x y zs) ->
+        allP (null1With absurd . NotFollowedBy) (x : y : zs)
+      NotFollowedBy (NotFollowedBy r) ->
+        null1With absurd r >|< (False, first1With absurd absurd r)
+      NotFollowedBy _ -> trueP
+      Sequence x y zs -> allP go (x : y : zs)
+      Alternate x y zs -> anyP go (x : y : zs)
+      NonTerminal name -> onRule name
+      KleeneStar _ -> trueP
+      KleeneOpt _ -> trueP
+      KleenePlus a -> go a
+      KleeneQuant lo hi a
+        | maybe False (max 0 lo >) hi -> falseP
+        | lo <= 0 -> trueP
+        | otherwise -> go a
+
+-- | 1-token lookahead on which a CFG `RegEx` may match the empty word.
+null1
+  :: Categorized token
+  => Map String (Lookahead1 token)
+  -> RegEx token String
+  -> Lookahead1 token
+null1 ns = null1With (\name -> Map.findWithDefault falseP name ns)
+
+-- | The first tokens of a `RegEx`, narrowed by any leading 1-token lookaheads,
+-- given rule lookups.
+first1With
+  :: Categorized token
+  => (rule -> Lookahead1 token)
+  -> (rule -> TokenClass token)
+  -> RegEx token rule
+  -> TokenClass token
+first1With onNull onFirst = go
+  where
+    go = \case
+      SeqEmpty -> falseP
+      Class cls -> cls
+      NotFollowedBy _ -> falseP
+      Sequence x y zs -> firstOfSequence (x : y : zs)
+      Alternate x y zs -> anyP go (x : y : zs)
+      NonTerminal name -> onFirst name
+      KleeneStar a -> go a
+      KleeneOpt a -> go a
+      KleenePlus a -> go a
+      KleeneQuant lo hi a
+        | maybe False (max 0 lo >) hi || hi == Just 0 -> falseP
+        | otherwise -> go a
+    firstOfSequence = \case
+      [] -> falseP
+      item : items -> go item
+        >|< (snd (null1With onNull item) >&< firstOfSequence items)
+
+-- | The first tokens of a CFG `RegEx`, narrowed by any leading 1-token
+-- lookaheads.
+first1
+  :: Categorized token
+  => Map String (Lookahead1 token)
+  -> Map String (TokenClass token)
+  -> RegEx token String
+  -> TokenClass token
+first1 ns fs = first1With
+  (\name -> Map.findWithDefault falseP name ns)
+  (\name -> Map.findWithDefault falseP name fs)
+
+{- | A conflict keeping a grammar from being @LL(1)@,
+in a rule, or `Nothing` for the start expression,
+of a sort, with the tokens in conflict, at a subexpression.
+-}
+data LL1Conflict token = LL1Conflict
+  { conflictRule :: Maybe String
+  , conflictSort :: LL1ConflictSort
+  , conflictTokens :: TokenClass token
+  , conflictAt :: RegEx token String
+  }
+deriving stock instance Categorized token => Eq (LL1Conflict token)
+deriving stock instance Categorized token => Ord (LL1Conflict token)
+deriving stock instance
+  (Categorized token, Show token, Show (Categorize token))
+    => Show (LL1Conflict token)
+
+-- | Sorts of t'LL1Conflict'.
+data LL1ConflictSort
+  = LL1FirstFirst
+  -- ^ alternatives which start with the same tokens
+  | LL1FirstFollow
+  -- ^ an option, repetition or nullable alternative which starts
+  -- with tokens which may follow it
+  | LL1NullableAlternatives
+  -- ^ alternatives which both match the empty word
+  | LL1NullableFirst
+  -- ^ a nullable alternative before one which consumes tokens
+  | LL1NullableRepetition
+  -- ^ an option or repetition of a pattern which matches the empty word
+  | LL1LeftRecursion
+  -- ^ a rule which calls itself before consuming a token
+  deriving stock (Eq, Ord, Show, Read, Enum, Bounded)
 
 -- instances
 instance (Ord name, DisjunctiveMonoid rule)

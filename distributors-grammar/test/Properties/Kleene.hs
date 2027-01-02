@@ -1002,6 +1002,68 @@ kleeneProperties = do
       parsecFull (floatGrammar @Double) "0e999999999999999999" `shouldBe` Just 0.0
       parsecFull (floatGrammar @Double) ".5" `shouldBe` Nothing
       parsecFull (floatGrammar @Double) "1." `shouldBe` Nothing
+  describe "ll1Conflicts" $ do
+    let
+      conflicts :: String -> [LL1Conflict Char]
+      conflicts = ll1Conflicts . runSarati . fromString
+      sorts :: String -> [LL1ConflictSort]
+      sorts = map conflictSort . conflicts
+    it "reports each LL(1) conflict sort" $ do
+      -- Clean LL(1) grammars
+      conflicts "a|b" `shouldBe` []
+      conflicts "a*b" `shouldBe` []
+      conflicts "a{2}a" `shouldBe` []
+      conflicts "a{0}a" `shouldBe` []
+      conflicts "a{3,2}a" `shouldBe` []
+      -- FIRST/FIRST overlap (with exact TokenClass intersection)
+      map (\c -> (conflictSort c, conflictTokens c)) (conflicts "ab|ac")
+        `shouldBe` [(LL1FirstFirst, token 'a')]
+      -- FIRST/FOLLOW overlap on repetitions and options
+      sorts "[ab]*a" `shouldBe` [LL1FirstFollow]
+      sorts "[ab]+a" `shouldBe` [LL1FirstFollow]
+      sorts "a?a" `shouldBe` [LL1FirstFollow]
+      sorts "a{1,3}a" `shouldBe` [LL1FirstFollow]
+      sorts "\\q{r}a\n{r} = a*" `shouldBe` [LL1FirstFollow]
+      -- Nullable repetition / option
+      sorts "\\q{e}*\n{e} = " `shouldBe` [LL1NullableRepetition]
+      sorts "(a?)*" `shouldBe` [LL1NullableRepetition, LL1FirstFollow]
+      sorts "(a*)+" `shouldBe` [LL1NullableRepetition, LL1FirstFollow]
+      sorts "(a?){1,3}" `shouldBe` [LL1NullableRepetition, LL1FirstFollow]
+      -- Nullable alternatives & nullable before consuming
+      sorts "\\q{x}|\\q{y}\n{x} = \n{y} = "
+        `shouldBe` [LL1NullableAlternatives]
+      sorts "\\q{x}|\\q{y}\n{x} = a?\n{y} = b?"
+        `shouldBe` [LL1NullableAlternatives, LL1NullableFirst]
+      sorts "\\q{x}|b\n{x} = a?" `shouldBe` [LL1NullableFirst]
+      sorts "(\\q{x}|\\q{y})a\n{x} = a|$\n{y} = (?=[^])"
+        `shouldBe` [LL1FirstFollow]
+      -- Left recursion (direct, indirect, and via nullable prefix)
+      sorts "\\q{s}\n{s} = \\q{s}a|b" `shouldSatisfy` elem LL1LeftRecursion
+      sorts "\\q{s}\n{s} = a?\\q{s}a|b" `shouldSatisfy` elem LL1LeftRecursion
+      sorts "\\q{s}\n{s} = $\\q{s}|b" `shouldSatisfy` elem LL1LeftRecursion
+    it "narrows 1-token lookahead for eof, munch, and single-token guards" $ do
+      -- Single-token lookahead disambiguates alternatives and repetitions
+      conflicts "(?!a)[^]|a" `shouldBe` []
+      conflicts "(?=a)[^]|(?!a)[^]" `shouldBe` []
+      conflicts "(?!a)(?=b)[^]|a" `shouldBe` []
+      conflicts "(?=ab)[^]|b" `shouldBe` []
+      conflicts "a*(?!a)a" `shouldBe` []
+      conflicts "a*$" `shouldBe` []
+      conflicts "$|a" `shouldBe` []
+      conflicts "(?!a)|a" `shouldBe` []
+      conflicts "$|(?=a)" `shouldBe` []
+      -- Still flags genuine conflicts when lookahead does not disambiguate
+      sorts "(?!b)|a" `shouldBe` [LL1NullableFirst]
+      sorts "(?!ab)|a" `shouldBe` [LL1NullableFirst]
+      sorts "(?=ab)[^]|a" `shouldBe` [LL1FirstFirst]
+      sorts "a*(?!ab)a" `shouldBe` [LL1FirstFollow]
+      -- Works directly with munch / munch1 / skipSpaces
+      let
+        pairMunch
+          :: (RegGrammatical Char p, NotFollowed Char (p () ()))
+          => p (String, String) (String, String)
+        pairMunch = munch (asIn DecimalNumber) >*< munch (asIn DecimalNumber)
+      ll1Conflicts (runGrammor pairMunch) `shouldBe` []
 
 -- | A `SaratiReg` as its printed text parses, which `read` reads.
 reparsed :: SaratiReg -> SaratiReg
